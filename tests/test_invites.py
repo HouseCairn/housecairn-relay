@@ -289,9 +289,10 @@ def test_deleting_the_space_deletes_its_invitations(admin: APIClient) -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_two_claims_at_the_same_time_one_wins() -> None:
+def test_two_claims_at_the_same_time_one_wins(settings: Any) -> None:
     if connection.vendor != "postgresql":
         pytest.skip("concurrent writers need PostgreSQL")
+    settings.RELAY_INVITES_PER_DAY = 100
     client = APIClient()
     assert create_space(client).status_code == 201
     admin = login(client, ADMIN)
