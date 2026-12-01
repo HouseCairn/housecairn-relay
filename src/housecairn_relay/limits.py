@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Limits of this relay (protocol section 3.6), from the settings, with the defaults of ADR
-0005 of the mobile repository. They are announced by ``GET /v1/info``."""
+0005 of the mobile repository. Those a phone needs are announced by ``GET /v1/info``; the
+nonces a device may hold (``RELAY_CHALLENGES_PER_DEVICE``) are not, as a phone asks for one
+at a time."""
 
 from __future__ import annotations
 
@@ -15,18 +17,37 @@ BLOB_HEAD = 4 + 24
 BLOB_CHUNK = 65536 + 17
 # A batch's plaintext is padded to a multiple of 1 KiB (section 2.3).
 BATCH_PAD = 1024
-# The JSON header of a batch or a snapshot; the protocol's headers hold a few ids and
-# integers, and a snapshot's ``vv`` one entry per device.
-HEADER_BYTES = 4096
-# The most a pull gives in one answer, whatever its ``limit``.
-PAGE_BATCHES = 1000
-PAGE_BYTES = 4 * 1024 * 1024
-PAGE_BLOBS = 1000
 
 
 def _int(name: str, default: int) -> int:
     value = getattr(settings, name, default)
     return value if isinstance(value, int) else default
+
+
+def header_bytes() -> int:
+    """The JSON header of a batch or a snapshot; the protocol's headers hold a few ids and
+    integers, and a snapshot's ``vv`` one entry per device."""
+    return _int("RELAY_HEADER_BYTES", 4096)
+
+
+def page_batches() -> int:
+    """The most batches a pull gives in one answer, whatever its ``limit``."""
+    return _int("RELAY_PAGE_BATCHES", 1000)
+
+
+def page_bytes() -> int:
+    """The bytes of batches past which a pull stops its page (one batch at least)."""
+    return _int("RELAY_PAGE_BYTES", 4 * 1024 * 1024)
+
+
+def page_blobs() -> int:
+    """The most blobs a list gives in one answer, whatever its ``limit``."""
+    return _int("RELAY_PAGE_BLOBS", 1000)
+
+
+def challenges_per_device() -> int:
+    """Nonces a device may hold at once: a new challenge removes the oldest beyond it."""
+    return _int("RELAY_CHALLENGES_PER_DEVICE", 4)
 
 
 def space_bytes() -> int:
@@ -40,7 +61,7 @@ def batch_bytes() -> int:
 
 def batch_wire_bytes() -> int:
     """The largest batch as sent: magic, length, header, nonce, ciphertext, signature."""
-    return 4 + 2 + HEADER_BYTES + 24 + batch_bytes() + 16 + 64
+    return 4 + 2 + header_bytes() + 24 + batch_bytes() + 16 + 64
 
 
 def snapshot_bytes() -> int:
@@ -93,6 +114,8 @@ def announced() -> dict[str, int]:
         "requests_per_hour": requests_per_hour(),
         "anonymous_requests_per_hour": anonymous_requests_per_hour(),
         "envelopes_per_device_epoch": envelopes_per_device_epoch(),
-        "batches_per_page": PAGE_BATCHES,
-        "blobs_per_page": PAGE_BLOBS,
+        "header_bytes": header_bytes(),
+        "batches_per_page": page_batches(),
+        "page_bytes": page_bytes(),
+        "blobs_per_page": page_blobs(),
     }

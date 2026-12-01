@@ -117,14 +117,17 @@ def test_retention_keeps_two_snapshots_and_waits_thirty_days(
     for seq in range(1, 11):
         assert member.post(BATCHES, make_batch(seq), content_type=OCTETS).status_code == 201
     now = timezone.now()
-    _snapshot_at(member, 3, now - timedelta(days=90))
-    _snapshot_at(member, 5, now - timedelta(days=60))
-    _snapshot_at(member, 8, now - timedelta(days=10))
-    # The newest snapshot is 10 days old: nothing goes yet but the first snapshot, whose
-    # next one is 60 days old.
+    with django_capture_on_commit_callbacks(execute=True):
+        _snapshot_at(member, 3, now - timedelta(days=90))
+        _snapshot_at(member, 5, now - timedelta(days=60))
+        # The third one sends the first away at once, row and file.
+        _snapshot_at(member, 8, now - timedelta(days=10))
+    assert list(Snapshot.objects.values_list("covers", flat=True)) == [5, 8]
+    assert len(_files(files_dir)) == 2
+    # The newer kept snapshot is 10 days old: nothing goes yet.
     with django_capture_on_commit_callbacks(execute=True):
         done = prune(now)
-    assert (done.snapshots, done.batches) == (1, 0)
+    assert (done.snapshots, done.batches) == (0, 0)
     assert list(Snapshot.objects.values_list("covers", flat=True)) == [5, 8]
     assert Batch.objects.count() == 10
     assert len(_files(files_dir)) == 2
@@ -154,7 +157,7 @@ def test_the_command_prunes(client: APIClient) -> None:
     out = StringIO()
     Hits.objects.create(key="x", window=timezone.now() - timedelta(hours=5), count=3)
     call_command("prune_relay", stdout=out)
-    assert out.getvalue().strip() == "Dropped 0 snapshots and 0 batches."
+    assert out.getvalue().strip() == "Dropped 0 snapshots, 0 batches and 0 interrupted uploads."
     assert not Hits.objects.exists()
 
 

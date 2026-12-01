@@ -9,8 +9,14 @@ from housecairn_relay.retention import prune
 
 
 class Command(BaseCommand):
-    help = "Drops snapshots and batches past the retention of protocol section 3.3."
+    help = (
+        "Drops snapshots and batches past the retention of protocol section 3.3, and the "
+        "temporary files of uploads cut off more than an hour ago."
+    )
 
     def handle(self, *args: Any, **options: Any) -> None:
         done = prune()
-        self.stdout.write(f"Dropped {done.snapshots} snapshots and {done.batches} batches.")
+        self.stdout.write(
+            f"Dropped {done.snapshots} snapshots, {done.batches} batches and "
+            f"{done.uploads} interrupted uploads."
+        )

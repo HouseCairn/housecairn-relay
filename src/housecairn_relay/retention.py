@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Retention of section 3.3: the relay keeps the two latest snapshots of a space and every
-batch after the ``covers`` of the older of the two; it drops older snapshots and batches 30
-days after a newer snapshot arrived, never sooner. Run by ``manage.py prune_relay``."""
+"""Retention of section 3.3. The relay keeps two snapshots of a space, the two with the
+greatest ``covers`` (the most recent first when two cover the same position), and serves the
+first of them. Another snapshot goes as soon as a new one arrives (``PUT …/snapshot``). The
+batches up to the smaller ``covers`` of the two kept, never past ``space.pos``, go 30 days
+after the more recent of the two arrived, never sooner. Run by ``manage.py prune_relay``,
+which also removes the temporary files an interrupted upload left behind."""
 
 from __future__ import annotations
 
@@ -9,19 +12,47 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from . import storage
-from .models import Hits, Space
+from .models import Hits, Snapshot, Space
 
 DELAY = timedelta(days=30)
 KEPT_SNAPSHOTS = 2
+# An upload that has not become a file within an hour was cut off by a stop of the relay.
+STALE_UPLOAD = timedelta(hours=1)
 
 
 @dataclass
 class Pruned:
     snapshots: int = 0
     batches: int = 0
+    uploads: int = 0
+
+
+def ranked(space: Space) -> QuerySet[Snapshot]:
+    """The snapshots of ``space``, the one served first: greatest ``covers``, then the most
+    recent."""
+    return space.snapshots.order_by("-covers", "-created_at", "-id")
+
+
+def served(space: Space) -> Snapshot | None:
+    """The snapshot of ``GET …/snapshot`` and of ``snapshot_covers`` in the head."""
+    return ranked(space).first()
+
+
+def drop_beyond_kept(space: Space) -> tuple[int, int]:
+    """Deletes the snapshots of ``space`` after the two kept, rows now and files once the
+    transaction commits; returns how many and their bytes. ``space`` is locked by the
+    caller."""
+    extra = list(ranked(space)[KEPT_SNAPSHOTS:])
+    if not extra:
+        return 0, 0
+    files = [snapshot.file for snapshot in extra]
+    Snapshot.objects.filter(id__in=[snapshot.id for snapshot in extra]).delete()
+    transaction.on_commit(lambda: storage.remove(files))
+    return len(extra), sum(snapshot.size for snapshot in extra)
 
 
 def prune_space(space_id: str, now: datetime) -> Pruned:
@@ -30,23 +61,18 @@ def prune_space(space_id: str, now: datetime) -> Pruned:
         space = Space.objects.select_for_update().filter(id=space_id).first()
         if space is None:
             return done
-        snapshots = list(space.snapshots.order_by("created_at", "id"))
-        files: list[str] = []
-        # A snapshot that is not one of the two latest goes once the next one is 30 days old.
-        for index, older in enumerate(snapshots[:-KEPT_SNAPSHOTS]):
-            if snapshots[index + 1].created_at <= now - DELAY:
-                files.append(older.file)
-                older.delete()
-                done.snapshots += 1
-        if len(snapshots) >= KEPT_SNAPSHOTS:
-            older, latest = snapshots[-2], snapshots[-1]
-            # Batches up to the covers of the older kept snapshot, 30 days after the latest.
-            bound = min(older.covers, space.pos)
-            if latest.created_at <= now - DELAY and bound > space.oldest_pos:
+        # Snapshots stored before the rule above, if any.
+        done.snapshots, _ = drop_beyond_kept(space)
+        kept = list(ranked(space)[:KEPT_SNAPSHOTS])
+        if len(kept) == KEPT_SNAPSHOTS:
+            # Every batch up to the bound is in both kept snapshots: whichever one a phone
+            # loads, it pulls the batches after its covers.
+            bound = min(min(snapshot.covers for snapshot in kept), space.pos)
+            newer = max(snapshot.created_at for snapshot in kept)
+            if newer <= now - DELAY and bound > space.oldest_pos:
                 done.batches, _ = space.batches.filter(pos__lte=bound).delete()
                 space.oldest_pos = bound
                 space.save(update_fields=["oldest_pos"])
-        transaction.on_commit(lambda: storage.remove(files))
     return done
 
 
@@ -57,6 +83,7 @@ def prune(now: datetime | None = None) -> Pruned:
         done = prune_space(space_id, now)
         total.snapshots += done.snapshots
         total.batches += done.batches
+    total.uploads = storage.remove_stale_uploads(now - STALE_UPLOAD)
     # Counts of the rate limits from hours before this one.
     Hits.objects.filter(window__lt=now - timedelta(hours=1)).delete()
     return total

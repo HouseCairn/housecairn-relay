@@ -17,7 +17,7 @@ from nacl.signing import VerifyKey
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from . import limits, storage
+from . import limits, retention, storage
 from .errors import error
 from .membership import Forbidden, is_epoch
 from .models import Batch, Blob, Snapshot, Space
@@ -48,7 +48,7 @@ def _signed_header(data: bytes, magic: bytes, what: str) -> tuple[dict[str, Any]
         raise Rejected(f"{what} magic")
     (length,) = struct.unpack(">H", data[4:6])
     end = 6 + length
-    if length == 0 or length > limits.HEADER_BYTES or end + SIGNATURE > len(data):
+    if length == 0 or length > limits.header_bytes() or end + SIGNATURE > len(data):
         raise Rejected(f"{what} header length")
     try:
         header = json.loads(data[6:end].decode("utf-8"))
@@ -93,6 +93,13 @@ def _check_quota(space: Space, adding: int) -> None:
         raise TooLarge("the storage of the space", limit)
 
 
+def _lock(space: Space) -> Space | None:
+    """The row of ``space``, locked until the end of the transaction; ``None`` when the
+    space was deleted since the token was checked (the same answer as a token of another
+    space follows)."""
+    return Space.objects.select_for_update().filter(id=space.id).first()
+
+
 def _page(request: Request, maximum: int) -> int:
     value = request.query_params.get("limit")
     if value is None:
@@ -122,7 +129,9 @@ class BatchesView(SpaceScopedView):
                 raise Rejected("batch sv")
             digest = hashlib.sha256(data).hexdigest()
             with transaction.atomic():
-                locked = Space.objects.select_for_update().get(id=space.id)
+                locked = _lock(space)
+                if locked is None:
+                    return error(403, NOT_OF_SPACE)
                 _check_writer(locked, request, header, data, "batch")
                 known = Batch.objects.filter(space=locked, device=header["device"], seq=seq)
                 same = known.only("pos", "digest").first()
@@ -156,19 +165,19 @@ class BatchesView(SpaceScopedView):
         if not _INDEX.fullmatch(after_text):
             return error(400, "after is not an integer.")
         try:
-            limit = _page(request, limits.PAGE_BATCHES)
+            limit = _page(request, limits.page_batches())
         except Rejected as exc:
             return _refusal(exc)
         after = int(after_text)
         if after < space.oldest_pos:
-            return error(410, "Batches after this position are gone: load the snapshot.")
+            return error(410, "Batches up to this position are gone: load the snapshot.")
         rows = space.batches.filter(pos__gt=after).order_by("pos").only("pos", "data")
         batches: list[dict[str, Any]] = []
         size = 0
         more = False
         for row in rows[: limit + 1].iterator(chunk_size=50):
             data = bytes(row.data)
-            if len(batches) == limit or (batches and size + len(data) > limits.PAGE_BYTES):
+            if len(batches) == limit or (batches and size + len(data) > limits.page_bytes()):
                 more = True
                 break
             batches.append({"pos": row.pos, "data": b64(data)})
@@ -193,11 +202,17 @@ class SnapshotView(SpaceScopedView):
                 raise Rejected("snapshot covers")
             name = storage.new_name()
             with transaction.atomic():
-                locked = Space.objects.select_for_update().get(id=space.id)
+                locked = _lock(space)
+                if locked is None:
+                    return error(403, NOT_OF_SPACE)
                 _check_writer(locked, request, header, data, "snapshot")
                 if covers > locked.pos:
                     raise Rejected("snapshot covers a position the relay has not given")
-                _check_quota(locked, upload.size)
+                same = Snapshot.objects.filter(
+                    space=locked, device=header["device"], digest=upload.digest, size=upload.size
+                )
+                if same.exists():
+                    return Response(status=200)
                 Snapshot.objects.create(
                     space=locked,
                     covers=covers,
@@ -206,6 +221,11 @@ class SnapshotView(SpaceScopedView):
                     size=upload.size,
                     digest=upload.digest,
                 )
+                # Only two snapshots are kept (retention.py): the others go now, and the
+                # quota counts the space without them. A snapshot that covers less than the
+                # two kept goes at once.
+                retention.drop_beyond_kept(locked)
+                _check_quota(locked, 0)
                 upload.keep(name)
                 upload = None
         except Rejected as exc:
@@ -219,7 +239,7 @@ class SnapshotView(SpaceScopedView):
         space = self.space(request, s)
         if space is None:
             return error(403, NOT_OF_SPACE)
-        latest = space.snapshots.order_by("-created_at", "-id").first()
+        latest = retention.served(space)
         if latest is None:
             return error(404, "This space has no snapshot.")
         return _file(latest.file, latest.size)
@@ -259,7 +279,9 @@ class BlobView(SpaceScopedView):
                 raise Rejected("blob size is not the one of whole chunks")
             name = storage.new_name()
             with transaction.atomic():
-                locked = Space.objects.select_for_update().get(id=space.id)
+                locked = _lock(space)
+                if locked is None:
+                    return error(403, NOT_OF_SPACE)
                 same = Blob.objects.filter(space=locked, blob_id=raw_id).first()
                 if same is not None:
                     if same.digest == upload.digest and same.size == upload.size:
@@ -321,7 +343,7 @@ class BlobsView(SpaceScopedView):
         if space is None:
             return error(403, NOT_OF_SPACE)
         try:
-            limit = _page(request, limits.PAGE_BLOBS)
+            limit = _page(request, limits.page_blobs())
             after = request.query_params.get("after")
             rows = Blob.objects.filter(space=space)
             if after is not None:

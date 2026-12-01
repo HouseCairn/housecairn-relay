@@ -11,6 +11,7 @@ import re
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from django.http import HttpRequest
@@ -20,6 +21,7 @@ from .wire import Rejected, TooLarge
 
 _NAME = re.compile(r"[0-9a-f]{32}")
 _READ = 64 * 1024
+_UPLOAD = ".upload-"  # prefix of the temporary file of an upload
 
 
 def directory() -> Path:
@@ -107,7 +109,7 @@ def receive(request: HttpRequest, limit: int, what: str, head: int = 4096) -> Up
 def _temp() -> tuple[int, str]:
     folder = directory()
     while True:
-        name = folder / (".upload-" + new_name())
+        name = folder / (_UPLOAD + new_name())
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:  # pragma: no cover -- 128 random bits
@@ -127,3 +129,18 @@ def remove(names: Iterable[str]) -> None:
     """Removes stored files; one already gone is not an error."""
     for name in names:
         path_of(name).unlink(missing_ok=True)
+
+
+def remove_stale_uploads(before: datetime) -> int:
+    """Removes the temporary files of uploads last written before ``before``: those a stop of
+    the relay cut off. Returns how many went."""
+    removed = 0
+    limit = before.timestamp()
+    for path in directory().glob(_UPLOAD + "*"):
+        try:
+            if path.is_file() and path.stat().st_mtime < limit:
+                path.unlink()
+                removed += 1
+        except FileNotFoundError:  # pragma: no cover -- renamed or removed meanwhile
+            continue
+    return removed

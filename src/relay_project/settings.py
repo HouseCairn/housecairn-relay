@@ -14,7 +14,10 @@
   ``RELAY_SNAPSHOT_BYTES`` (50 MiB), ``RELAY_FILE_BYTES`` (20 MiB of file),
   ``RELAY_DEVICES_PER_SPACE`` (12), ``RELAY_REQUESTS_PER_HOUR`` (600 per device),
   ``RELAY_ANONYMOUS_REQUESTS_PER_HOUR`` (120 per address, on the routes without a token),
-  ``RELAY_ENVELOPES_PER_DEVICE_EPOCH`` (16).
+  ``RELAY_ENVELOPES_PER_DEVICE_EPOCH`` (16), ``RELAY_HEADER_BYTES`` (4096, the JSON header
+  of a batch or a snapshot), ``RELAY_PAGE_BATCHES`` (1000 batches) and ``RELAY_PAGE_BYTES``
+  (4 MiB) per pull, ``RELAY_PAGE_BLOBS`` (1000 per list). Not announced:
+  ``RELAY_CHALLENGES_PER_DEVICE`` (4 nonces a device holds at once).
 - ``RELAY_PROXIES``: the number of reverse proxies in front of the relay, so that the address
   of a client is read from ``X-Forwarded-For`` (0 by default: the address of the connection).
 """
@@ -66,6 +69,11 @@ RELAY_DEVICES_PER_SPACE = env.int("RELAY_DEVICES_PER_SPACE", default=12)
 RELAY_REQUESTS_PER_HOUR = env.int("RELAY_REQUESTS_PER_HOUR", default=600)
 RELAY_ANONYMOUS_REQUESTS_PER_HOUR = env.int("RELAY_ANONYMOUS_REQUESTS_PER_HOUR", default=120)
 RELAY_ENVELOPES_PER_DEVICE_EPOCH = env.int("RELAY_ENVELOPES_PER_DEVICE_EPOCH", default=16)
+RELAY_HEADER_BYTES = env.int("RELAY_HEADER_BYTES", default=4096)
+RELAY_PAGE_BATCHES = env.int("RELAY_PAGE_BATCHES", default=1000)
+RELAY_PAGE_BYTES = env.int("RELAY_PAGE_BYTES", default=4 * 1024 * 1024)
+RELAY_PAGE_BLOBS = env.int("RELAY_PAGE_BLOBS", default=1000)
+RELAY_CHALLENGES_PER_DEVICE = env.int("RELAY_CHALLENGES_PER_DEVICE", default=4)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 USE_TZ = True

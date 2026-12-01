@@ -20,7 +20,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import limits, membership, storage
+from . import limits, membership, retention, storage
 from .auth import (
     CHALLENGE_LIFETIME,
     TOKEN_LIFETIME,
@@ -48,8 +48,6 @@ _INDEX = re.compile(r"[0-9]{1,18}")
 # nonce, device not in the space, bad signature): the answer tells nothing of the space.
 AUTH_FAILED = "Authentication failed."
 RECOVERY_IN_USE = "This recovery key is the one of another space."
-# Nonces a device may hold at once: a new challenge removes the oldest beyond it.
-CHALLENGES_PER_DEVICE = 4
 
 
 class PublicView(APIView):
@@ -231,7 +229,7 @@ class ChallengeView(PublicView):
             Challenge.objects.create(space=space, device=b64(device), nonce=nonce, expires=expires)
             # A device holds a few nonces at most: the oldest beyond them go.
             stale = Challenge.objects.filter(space=space, device=b64(device)).order_by("-id")[
-                CHALLENGES_PER_DEVICE:
+                limits.challenges_per_device() :
             ]
             Challenge.objects.filter(id__in=list(stale.values_list("id", flat=True))).delete()
         return Response({"nonce": b64(nonce), "expires": int(expires.timestamp())})
@@ -308,7 +306,7 @@ class HeadView(SpaceScopedView):
         space = self.space(request, s)
         if space is None:
             return error(403, "The token is not one of this space.")
-        latest = space.snapshots.order_by("-created_at", "-id").first()
+        latest = retention.served(space)
         # Entitlements are not served yet: empty.
         return Response(
             {

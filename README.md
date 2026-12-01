@@ -35,14 +35,21 @@ the code does today, from the
 - snapshots and blobs (sections 2.4 and 2.9), as files with names drawn by the relay in
   `RELAY_FILES_DIR`, written to a temporary file and renamed; the header and signature of a
   snapshot are checked, only the magic and the size of a blob;
-- the retention of section 3.3, by `manage.py prune_relay`, to run once a day: the two latest
-  snapshots are kept, and every batch after the `covers` of the older one; older snapshots
-  and batches go 30 days after a newer snapshot arrived;
+- the retention of section 3.3: two snapshots are kept, the two with the greatest `covers`
+  (the more recent first when two cover the same position), and the first is the one served
+  and the head's `snapshot_covers`; any other snapshot goes as soon as a new one arrives. The
+  same snapshot sent again by the same device answers 200 and stores nothing. The batches up
+  to the smaller `covers` of the two kept go 30 days after the more recent of them arrived,
+  by `manage.py prune_relay`, to run once a day, which also removes the temporary files of
+  uploads cut off more than an hour ago;
 - quotas (ADR 0005): the bytes of a space (batches, snapshots and blobs), a batch, a snapshot,
   a file, the devices of a space and the key envelopes of a device for an epoch, with a 413
   `too_large` and nothing stored over them; requests an hour per device, and per address on
-  the routes without a token, with a 429 `rate_limited` and `retry_after`. Every limit is a
-  setting, announced by `GET /v1/info`.
+  the routes without a token, with a 429 `rate_limited` and `retry_after`. These limits, the
+  size of a batch or snapshot header and the size of a page of batches or blobs are settings
+  (`RELAY_*`, listed in `src/relay_project/settings.py`) announced by `GET /v1/info`, as are
+  two fixed ones, `record_bytes` and `envelopes_per_request`. One more setting,
+  `RELAY_CHALLENGES_PER_DEVICE`, the nonces a device holds at once, is not announced.
 
 Not there yet: invitations, push, entitlements and the container image.
 
@@ -65,6 +72,7 @@ uv run pytest
 Settings are environment variables: `DATABASE_URL` (SQLite in `data/` by default),
 `ALLOWED_HOSTS`, `DEBUG`, `RELAY_FILES_DIR` (`data/files` by default), the limits
 (`RELAY_SPACE_BYTES` and the others) and `RELAY_PROXIES`; see `src/relay_project/settings.py`.
+Run `uv run python manage.py prune_relay` once a day.
 
 ## Related
 

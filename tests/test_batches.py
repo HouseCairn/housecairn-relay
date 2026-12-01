@@ -110,7 +110,10 @@ def test_a_pull_from_before_the_oldest_position_is_gone(client: APIClient) -> No
     Space.objects.filter(id=S).update(oldest_pos=3)
     answer = member.get(URL, {"after": 2})
     assert answer.status_code == 410
-    assert answer.json()["error"] == "gone"
+    assert answer.json() == {
+        "error": "gone",
+        "detail": "Batches up to this position are gone: load the snapshot.",
+    }
     assert member.get(URL, {"after": 3}).status_code == 200
 
 

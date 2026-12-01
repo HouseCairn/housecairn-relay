@@ -50,7 +50,9 @@ def test_info_and_the_protocol_header(client: APIClient) -> None:
         "requests_per_hour": 600,
         "anonymous_requests_per_hour": 120,
         "envelopes_per_device_epoch": 16,
+        "header_bytes": 4096,
         "batches_per_page": 1000,
+        "page_bytes": 4 * 1024 * 1024,
         "blobs_per_page": 1000,
     }
 
