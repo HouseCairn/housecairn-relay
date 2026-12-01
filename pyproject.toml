@@ -15,7 +15,7 @@ classifiers = [
 ]
 dependencies = [
   # The stack of the web application (ADR 0005 of HouseCairn/housecairn-mobile).
-  "django>=5.2.8,<5.3",
+  "django>=5.2.8,<6.2",
   "djangorestframework>=3.16",
   "django-environ>=0.12",
   # Ed25519 signatures only (libsodium). The relay never decrypts: a test fails when
