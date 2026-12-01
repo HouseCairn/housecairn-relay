@@ -1,0 +1,219 @@
+# Container image of the relay (docs/self-hosting.md), modelled on the image workflow of the
+# web application (HouseCairn/housecairn, .github/workflows/image.yml and its docs/adr/0015):
+# build and test on every pull request and merge queue entry, publish to GHCR with signed
+# provenance and SBOM on `main`.
+# Job names are status checks: rename them only together with the ruleset.
+name: Image
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/housecairn/housecairn-relay
+  # QEMU emulators (arm64 builds on amd64 runners), BuildKit and the SBOM scanner, pinned by
+  # digest: the same images as the web application's workflow.
+  BINFMT_IMAGE: tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+  BUILDKIT_IMAGE: moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+  SBOM_SCANNER_IMAGE: docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
+
+jobs:
+  image:
+    name: Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image (linux/amd64)
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          docker build --build-arg VERSION=ci --build-arg "REVISION=$REVISION" -t relay:ci .
+          size=$(docker image inspect -f '{{.Size}}' relay:ci)
+          mb=$((size / 1000 / 1000))
+          echo "Image size: ${mb} MB (${size} bytes)"
+          {
+            echo "### Build"
+            echo "- PASS: image built, ${mb} MB (${size} bytes)"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Image metadata (user, volume, labels)
+        run: |
+          user=$(docker image inspect -f '{{.Config.User}}' relay:ci)
+          volumes=$(docker image inspect -f '{{json .Config.Volumes}}' relay:ci)
+          license=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.licenses"}}' relay:ci)
+          source=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' relay:ci)
+          echo "user=$user volumes=$volumes license=$license source=$source"
+          test "$user" = "10001:10001"
+          test "$volumes" = '{"/data":{}}'
+          test "$license" = "AGPL-3.0-only"
+          test "$source" = "https://github.com/HouseCairn/housecairn-relay"
+          echo "- PASS: user $user, volume /data, license $license, source $source" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test (read-only container, empty volume, client with the protocol vectors)
+        run: .github/scripts/image-smoke.sh relay:ci
+
+  multiarch:
+    name: Image (multi-arch build)
+    # Builds the image exactly as the publication does, linux/amd64 and linux/arm64 (QEMU),
+    # with provenance and SBOM, without pushing: a pull request that breaks a platform fails
+    # here, before `main`.
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up QEMU and a BuildKit builder
+        run: |
+          # Pulled first, with retries: `docker run` and `buildx create` then use the local
+          # images (same references, pinned by digest).
+          .github/scripts/retry.sh docker pull -q "$BUILDKIT_IMAGE"
+          .github/scripts/retry.sh docker pull -q "$BINFMT_IMAGE"
+          docker run --rm --privileged "$BINFMT_IMAGE" --install arm64
+          docker buildx create --name relay --driver docker-container \
+            --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap --use
+      - name: Build linux/amd64 and linux/arm64
+        env:
+          REVISION: ${{ github.sha }}
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION=ci --build-arg "REVISION=$REVISION" \
+            --provenance=mode=max \
+            --attest "type=sbom,generator=$SBOM_SCANNER_IMAGE" \
+            --output type=cacheonly .
+          echo "- PASS: linux/amd64 and linux/arm64 built, with provenance and SBOM" >>"$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish image
+    needs: image
+    if: ${{ github.event_name == 'push' && github.repository == 'HouseCairn/housecairn-relay' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # check out the repository
+      packages: write # push the image to GHCR
+      id-token: write # sign the attestations with a Sigstore certificate
+      attestations: write # store the attestations
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tags for this commit
+        id: tags
+        env:
+          SHA: ${{ github.sha }}
+        # As the web image on `main`: `edge` and `sha-<short>`, version `edge-<short>`. No
+        # release of the relay exists yet.
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          short=${SHA:0:7}
+          {
+            echo "version=edge-$short"
+            echo "tags=edge sha-$short"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU and a BuildKit builder
+        run: |
+          .github/scripts/retry.sh docker pull -q "$BINFMT_IMAGE"
+          .github/scripts/retry.sh docker pull -q "$BUILDKIT_IMAGE"
+          docker run --rm --privileged "$BINFMT_IMAGE" --install arm64
+          docker buildx create --name relay --driver docker-container \
+            --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap --use
+
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Build and push linux/amd64 and linux/arm64
+        id: push
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+          REVISION: ${{ github.sha }}
+        run: |
+          args=()
+          for tag in $TAGS; do args+=(-t "$IMAGE:$tag"); done
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --build-arg "VERSION=$VERSION" --build-arg "REVISION=$REVISION" \
+            --provenance=mode=max \
+            --attest "type=sbom,generator=$SBOM_SCANNER_IMAGE" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            "${args[@]}" --push .
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          {
+            echo "### Published"
+            echo "- \`$IMAGE@$digest\`"
+            for tag in $TAGS; do echo "- \`$IMAGE:$tag\`"; done
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Extract the SBOM of each platform (SPDX)
+        id: sbom
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          for arch in amd64 arm64; do
+            docker buildx imagetools inspect "$IMAGE@$DIGEST" \
+              --format "{{ json (index .SBOM \"linux/$arch\").SPDX }}" >"$RUNNER_TEMP/sbom-$arch.spdx.json"
+            platform_digest=$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" \
+              | jq -r --arg arch "$arch" \
+                '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')
+            [[ "$platform_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            jq -e '.spdxVersion' "$RUNNER_TEMP/sbom-$arch.spdx.json"
+            echo "digest-$arch=$platform_digest" >>"$GITHUB_OUTPUT"
+          done
+
+      - name: Attest build provenance (multi-platform index)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest SBOM (linux/amd64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.sbom.outputs.digest-amd64 }}
+          sbom-path: ${{ runner.temp }}/sbom-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest SBOM (linux/arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.sbom.outputs.digest-arm64 }}
+          sbom-path: ${{ runner.temp }}/sbom-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Log out of GHCR
+        if: ${{ always() }}
+        run: docker logout ghcr.io
