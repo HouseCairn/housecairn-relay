@@ -10,8 +10,9 @@ space, and never decrypts anything.
 
 ## Status
 
-**In development, not usable yet.** No version is released and no image is published. What
-the code does today, from the
+**In development, not usable yet.** No version is released. A container image is published
+from `main`, with the tags `edge` and `sha-<commit>`: see
+[Self-hosting the relay](docs/self-hosting.md). What the code does today, from the
 [protocol](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/protocol.md):
 
 - `GET /v1/info`;
@@ -67,7 +68,7 @@ the code does today, from the
   address of a relay and per push token. Tested against fake servers only, not yet against
   the real APNs and FCM.
 
-Not there yet: entitlements and the store notifications, and the container image.
+Not there yet: entitlements and the store notifications.
 
 ## How it is built
 
@@ -90,7 +91,10 @@ Settings are environment variables: `DATABASE_URL` (SQLite in `data/` by default
 (`RELAY_SPACE_BYTES` and the others), `RELAY_PROXIES`, the push credentials
 (`RELAY_APNS_*`, `RELAY_FCM_SERVICE_ACCOUNT_FILE`), `RELAY_PUSH_GATEWAY` and `RELAY_MODE`;
 see `src/relay_project/settings.py`.
-Run `uv run python manage.py prune_relay` once a day.
+Run `uv run python manage.py prune_relay` once a day; the container image does it by itself.
+
+To run the relay in a container (one image, amd64 and arm64, one volume `/data`), see
+[Self-hosting the relay](docs/self-hosting.md).
 
 ## Related
 
