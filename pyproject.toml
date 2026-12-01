@@ -31,7 +31,7 @@ postgres = ["psycopg[binary]>=3.2"]
 dev = [
   "ruff>=0.14",
   "mypy>=1.18",
-  "django-stubs[compatible-mypy]>=5.2,<5.3",
+  "django-stubs[compatible-mypy]>=5.2,<6.2",
   "djangorestframework-stubs>=3.16",
   "pytest>=8.4",
   "pytest-django>=4.11",
