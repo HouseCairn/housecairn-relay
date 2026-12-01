@@ -27,8 +27,24 @@ the code does today, from the
   authentication, and a 4xx of section 3.6, never a server error, on input that is not what
   the protocol gives (`too_large` 413 over a limit).
 
-Not there yet: batches, snapshots, files, quotas, invitations, push and the container image.
-The head of a space answers zero for the batch, snapshot and usage fields until they are.
+- batches (section 3.3): checked (magic, version, space, device of the token and not removed,
+  current or previous epoch, signature, padded size) and stored as they came, at a position
+  that grows by one per accepted batch; the same `(device, seq)` again answers the same
+  position, other bytes a 409; the pull after a position, by pages, answers 410 before
+  `oldest_pos`, the position of the last batch the retention dropped;
+- snapshots and blobs (sections 2.4 and 2.9), as files with names drawn by the relay in
+  `RELAY_FILES_DIR`, written to a temporary file and renamed; the header and signature of a
+  snapshot are checked, only the magic and the size of a blob;
+- the retention of section 3.3, by `manage.py prune_relay`, to run once a day: the two latest
+  snapshots are kept, and every batch after the `covers` of the older one; older snapshots
+  and batches go 30 days after a newer snapshot arrived;
+- quotas (ADR 0005): the bytes of a space (batches, snapshots and blobs), a batch, a snapshot,
+  a file, the devices of a space and the key envelopes of a device for an epoch, with a 413
+  `too_large` and nothing stored over them; requests an hour per device, and per address on
+  the routes without a token, with a 429 `rate_limited` and `retry_after`. Every limit is a
+  setting, announced by `GET /v1/info`.
+
+Not there yet: invitations, push, entitlements and the container image.
 
 ## How it is built
 
@@ -47,7 +63,8 @@ uv run pytest
 ```
 
 Settings are environment variables: `DATABASE_URL` (SQLite in `data/` by default),
-`ALLOWED_HOSTS`, `DEBUG`; see `src/relay_project/settings.py`.
+`ALLOWED_HOSTS`, `DEBUG`, `RELAY_FILES_DIR` (`data/files` by default), the limits
+(`RELAY_SPACE_BYTES` and the others) and `RELAY_PROXIES`; see `src/relay_project/settings.py`.
 
 ## Related
 
