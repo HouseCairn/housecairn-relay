@@ -31,7 +31,7 @@ from .auth import (
 )
 from .errors import error
 from .membership import RECORD_BYTES, Forbidden, is_epoch
-from .models import Blob, Challenge, Envelope, Record, Snapshot, Space, Token
+from .models import Blob, Challenge, Envelope, Invite, Record, Snapshot, Space, Token
 from .throttling import AddressThrottle, DeviceThrottle
 from .wire import Rejected, TooLarge, b64, unb64
 
@@ -375,9 +375,11 @@ class LogView(SpaceScopedView):
                 locked.epoch = state.epoch
                 locked.recovery_id = recovery_id
                 locked.save(update_fields=["log_last", "epoch", "recovery_id"])
-                # A removed device, or a replaced recovery key, keeps no token.
+                # A removed device, or a replaced recovery key, keeps no token; a removed
+                # device keeps no invitation either.
                 if record.type == "remove":
                     Token.objects.filter(space=locked, device=record.fields["device"]).delete()
+                    Invite.objects.filter(space=locked, inviter=record.fields["device"]).delete()
                 if record.type == "recovery" and previous_recovery is not None:
                     Token.objects.filter(space=locked, device=b64(previous_recovery.id)).delete()
         except IntegrityError:  # a record or a recovery key stored at the same time

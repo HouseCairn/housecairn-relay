@@ -96,6 +96,32 @@ def envelopes_per_device_epoch() -> int:
     return _int("RELAY_ENVELOPES_PER_DEVICE_EPOCH", 16)
 
 
+def invites_per_day() -> int:
+    """Invitations a space may register in one day (UTC)."""
+    return _int("RELAY_INVITES_PER_DAY", 10)
+
+
+def invite_box_bytes() -> int:
+    """The largest ``box`` of a claim: the joiner's keys, device id and name, sealed. The
+    phone sends about 170 bytes and a name (``lib/sync/family/invitation.dart``)."""
+    return _int("RELAY_INVITE_BOX_BYTES", 4096)
+
+
+def wake_interval() -> int:
+    """Seconds between two wake-ups of one device (ADR 0005: 20 minutes)."""
+    return _int("RELAY_WAKE_INTERVAL", 20 * 60)
+
+
+def gateway_wakes_per_relay() -> int:
+    """Wake-ups a push gateway takes in an hour from one address of a relay."""
+    return _int("RELAY_GATEWAY_WAKES_PER_RELAY", 3600)
+
+
+def gateway_wakes_per_token() -> int:
+    """Wake-ups a push gateway takes in an hour for one push token, from every relay."""
+    return _int("RELAY_GATEWAY_WAKES_PER_TOKEN", 12)
+
+
 def files_dir() -> Path:
     value = getattr(settings, "RELAY_FILES_DIR", None)
     if value is None:
@@ -118,4 +144,15 @@ def announced() -> dict[str, int]:
         "batches_per_page": page_batches(),
         "page_bytes": page_bytes(),
         "blobs_per_page": page_blobs(),
+        "invites_per_day": invites_per_day(),
+        "invite_box_bytes": invite_box_bytes(),
+        "wake_interval": wake_interval(),
+    }
+
+
+def gateway_announced() -> dict[str, int]:
+    """The limits a push gateway announces (ADR 0005: per relay and per push token)."""
+    return {
+        "wakes_per_hour_per_relay": gateway_wakes_per_relay(),
+        "wakes_per_hour_per_token": gateway_wakes_per_token(),
     }

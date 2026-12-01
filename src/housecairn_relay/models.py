@@ -161,6 +161,48 @@ class Challenge(models.Model):
         return f"{self.space_id}:{self.device}"
 
 
+class Invite(models.Model):
+    """An invitation of section 3.4: the inviter's proof, and the joiner's claim once made.
+    The relay never sees the secret of the QR code and cannot open ``box``."""
+
+    id = models.CharField(primary_key=True, max_length=22)  # b64 of 16 bytes
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="+")
+    inviter = models.CharField(max_length=22)  # the device that registered it
+    proof = models.BinaryField(max_length=32)
+    # Until when a claim is taken; once claimed, until when the inviter may read it.
+    expires = models.DateTimeField()
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    nonce = models.BinaryField(null=True, blank=True)
+    box = models.BinaryField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["expires"], name="relay_invite_expires")]
+
+    def __str__(self) -> str:
+        return self.id
+
+
+class PushToken(models.Model):
+    """The push token of one device of a space (section 3.5). Never written to a log nor
+    given back in an answer."""
+
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="+")
+    device = models.CharField(max_length=22)
+    platform = models.CharField(max_length=8)  # "apns" or "fcm"
+    token = models.TextField()
+    sandbox = models.BooleanField(default=False)
+    # The last wake-up sent to this device: at most one per ``RELAY_WAKE_INTERVAL``.
+    last_wake = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["space", "device"], name="relay_push_device"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.space_id}:{self.device}:{self.platform}"
+
+
 class Token(models.Model):
     """A bearer token of one device of one space, stored as its SHA-256 only."""
 

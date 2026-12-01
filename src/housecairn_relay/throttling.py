@@ -22,15 +22,23 @@ from .auth import DeviceUser
 from .models import Hits
 
 WINDOW = timedelta(hours=1)
+# Keys of the counts kept for a whole UTC day (invitations of a space), not an hour.
+DAILY = "day:"
 
 
 def _window(now: datetime) -> datetime:
     return now.replace(minute=0, second=0, microsecond=0)
 
 
-def hit(key: str, now: datetime) -> int:
-    """Counts one request of ``key`` in the hour of ``now``; returns the count of that hour."""
-    window = _window(now)
+def day_of(now: datetime) -> datetime:
+    """The start of the UTC day of ``now``: the window of the daily counts."""
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def hit(key: str, now: datetime, window: datetime | None = None) -> int:
+    """Counts one request of ``key`` in the hour of ``now`` (or in ``window``, the start of
+    a longer period); returns the count of that window."""
+    window = _window(now) if window is None else window
     with transaction.atomic():
         rows = Hits.objects.filter(key=key, window=window)
         if not rows.update(count=F("count") + 1):
@@ -87,6 +95,19 @@ class DeviceThrottle(_HourlyThrottle):
         if not isinstance(user, DeviceUser):
             return None
         return f"d:{user.space_id}:{user.device}"
+
+
+class GatewayRelayThrottle(_HourlyThrottle):
+    """``RELAY_GATEWAY_WAKES_PER_RELAY`` per address of a relay, on ``POST /v1/wake`` of a
+    push gateway (ADR 0005). The limit per push token is counted by the view, once the body
+    is read."""
+
+    def rate(self) -> int:
+        return limits.gateway_wakes_per_relay()
+
+    def key(self, request: Request, view: Any) -> str | None:
+        ident: object = self.get_ident(request)
+        return "g:" + (ident if isinstance(ident, str) and ident else "-")[:60]
 
 
 class AddressThrottle(_HourlyThrottle):
