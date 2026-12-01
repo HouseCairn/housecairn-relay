@@ -20,7 +20,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import limits, membership, retention, storage
+from . import limits, membership, push, retention, storage
 from .auth import (
     CHALLENGE_LIFETIME,
     TOKEN_LIFETIME,
@@ -31,7 +31,17 @@ from .auth import (
 )
 from .errors import error
 from .membership import RECORD_BYTES, Forbidden, is_epoch
-from .models import Blob, Challenge, Envelope, Invite, Record, Snapshot, Space, Token
+from .models import (
+    Blob,
+    Challenge,
+    Envelope,
+    Invite,
+    PushToken,
+    Record,
+    Snapshot,
+    Space,
+    Token,
+)
 from .throttling import AddressThrottle, DeviceThrottle
 from .wire import Rejected, TooLarge, b64, unb64
 
@@ -168,16 +178,33 @@ def _refusal(exc: Rejected) -> Response:
     return error(400, str(exc))
 
 
+def _genesis_device(genesis: membership.Record) -> bytes:
+    """The device that signed the genesis: the one creating the space."""
+    device = genesis.fields.get("device")
+    if not isinstance(device, dict):  # pragma: no cover -- verified with the genesis
+        raise Rejected("genesis device")
+    return unb64(device.get("id"), length=16, what="genesis device")
+
+
 class InfoView(PublicView):
     throttle_classes = []
 
     def get(self, request: Request) -> Response:
+        if push.gateway_mode():
+            return Response(
+                {
+                    "protocols": [1],
+                    "features": ["wake"],
+                    "push": push.announced(),
+                    "limits": limits.gateway_announced(),
+                }
+            )
         return Response(
             {
                 "protocols": [1],
                 "features": [],
                 "entitlement_required": False,
-                "push": {"apns": False, "fcm": False},
+                "push": push.announced(),
                 "limits": {**LIMITS, **limits.announced()},
             }
         )
@@ -203,6 +230,15 @@ class SpacesView(PublicView):
                 )
                 Record.objects.create(space=space, n=0, payload=genesis.payload, sig=genesis.sig)
                 _store_envelopes(space, state, body.get("envelopes", []))
+                if body.get("push") is not None:  # section 3.1: optional
+                    target = push.parse_target(body["push"])
+                    PushToken.objects.create(
+                        space=space,
+                        device=b64(_genesis_device(genesis)),
+                        platform=target.platform,
+                        token=target.token,
+                        sandbox=target.sandbox,
+                    )
         except IntegrityError:  # the same space or recovery key, created at the same time
             return error(409, "A space with this id or this recovery key exists.")
         except Rejected as exc:
@@ -376,10 +412,11 @@ class LogView(SpaceScopedView):
                 locked.recovery_id = recovery_id
                 locked.save(update_fields=["log_last", "epoch", "recovery_id"])
                 # A removed device, or a replaced recovery key, keeps no token; a removed
-                # device keeps no invitation either.
+                # device keeps no invitation and no push token either.
                 if record.type == "remove":
                     Token.objects.filter(space=locked, device=record.fields["device"]).delete()
                     Invite.objects.filter(space=locked, inviter=record.fields["device"]).delete()
+                    PushToken.objects.filter(space=locked, device=record.fields["device"]).delete()
                 if record.type == "recovery" and previous_recovery is not None:
                     Token.objects.filter(space=locked, device=b64(previous_recovery.id)).delete()
         except IntegrityError:  # a record or a recovery key stored at the same time

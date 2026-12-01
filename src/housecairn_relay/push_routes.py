@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Routes of push (protocol section 3.5, push part): a device registers or removes its push
+token; a push gateway takes wake-ups from relays without push credentials."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import timedelta
+
+from django.utils import timezone
+from rest_framework.permissions import AllowAny
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from . import limits, push
+from .errors import error
+from .models import PushToken
+from .throttling import GatewayRelayThrottle, _window, hit
+from .views import SpaceScopedView, _refusal, caller
+from .wire import Rejected
+
+NOT_OF_SPACE = "The token is not one of this space."
+
+
+class PushView(SpaceScopedView):
+    """``PUT`` and ``DELETE /v1/spaces/{s}/push``: the push token of the calling device."""
+
+    def put(self, request: Request, s: str) -> Response:
+        space = self.space(request, s)
+        user = caller(request)
+        if space is None or user is None:
+            return error(403, NOT_OF_SPACE)
+        try:
+            target = push.parse_target(request.data)
+        except Rejected as exc:
+            return _refusal(exc)
+        PushToken.objects.update_or_create(
+            space=space,
+            device=user.device,
+            defaults={
+                "platform": target.platform,
+                "token": target.token,
+                "sandbox": target.sandbox,
+            },
+        )
+        return Response(status=204)
+
+    def delete(self, request: Request, s: str) -> Response:
+        space = self.space(request, s)
+        user = caller(request)
+        if space is None or user is None:
+            return error(403, NOT_OF_SPACE)
+        PushToken.objects.filter(space=space, device=user.device).delete()
+        return Response(status=204)
+
+
+class WakeView(APIView):
+    """``POST /v1/wake`` of a push gateway (``RELAY_MODE=gateway``): wakes one push token
+    with the gateway's own credentials, keeps nothing, answers 204 without content (410 when
+    the push service says the token is gone). Limited per address of a relay and per push
+    token (ADR 0005); only a hash of the token is counted, for the hour."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [GatewayRelayThrottle]
+
+    def post(self, request: Request) -> Response:
+        if not push.gateway_mode():  # pragma: no cover -- the route is not served then
+            return error(404, "Not found.")
+        try:
+            target = push.parse_target(request.data)
+        except Rejected as exc:
+            return _refusal(exc)
+        now = timezone.now()
+        key = "t:" + hashlib.sha256(f"{target.platform}:{target.token}".encode()).hexdigest()
+        if hit(key, now) > limits.gateway_wakes_per_token():
+            wait = int((_window(now) + timedelta(hours=1) - now).total_seconds()) or 1
+            return error(
+                429,
+                "Too many wake-ups for this push token.",
+                limit=limits.gateway_wakes_per_token(),
+                retry_after=wait,
+            )
+        sender = push.direct_senders().get(target.platform)
+        if sender is None:
+            return error(404, "This gateway does not wake this platform.")
+        try:
+            sender.wake(target)
+        except push.Gone:
+            return error(410, "The push service refused this token.")
+        except Exception:
+            return error(503, "The push service did not take the wake-up.")
+        return Response(status=204)

@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
 from datetime import timedelta
 from io import StringIO
 from typing import Any
 
 import pytest
 from django.core.management import call_command
+from django.db import connection, connections
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -284,3 +286,40 @@ def test_deleting_the_space_deletes_its_invitations(admin: APIClient) -> None:
     assert _post(admin, "/v1/invites", Invitation().body()).status_code == 201
     assert admin.delete(f"/v1/spaces/{S}").status_code == 204
     assert not Invite.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_claims_at_the_same_time_one_wins() -> None:
+    if connection.vendor != "postgresql":
+        pytest.skip("concurrent writers need PostgreSQL")
+    client = APIClient()
+    assert create_space(client).status_code == 201
+    admin = login(client, ADMIN)
+    for _ in range(15):
+        inv = Invitation()
+        assert _post(admin, "/v1/invites", inv.body()).status_code == 201
+        barrier = threading.Barrier(2)
+        codes: list[int] = []
+        boxes = [inv.claim(), inv.claim()]
+
+        def claim(
+            body: dict[str, Any],
+            barrier: threading.Barrier = barrier,
+            inv: Invitation = inv,
+            codes: list[int] = codes,
+        ) -> None:
+            try:
+                barrier.wait(timeout=10)
+                answer = APIClient().post(f"/v1/invites/{b64(inv.id)}/claim", body, format="json")
+                codes.append(answer.status_code)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=claim, args=(b,)) for b in boxes]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sorted(codes) == [202, 404]
+        got = admin.get(f"/v1/invites/{b64(inv.id)}").json()["box"]
+        assert got in (boxes[0]["box"], boxes[1]["box"])

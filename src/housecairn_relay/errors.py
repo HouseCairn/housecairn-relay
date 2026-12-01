@@ -23,6 +23,8 @@ CODES = {
     413: "too_large",
     415: "bad_request",
     429: "rate_limited",
+    # A push gateway whose push service did not take a wake-up (push_routes.py).
+    503: "unavailable",
 }
 
 

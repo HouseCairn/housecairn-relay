@@ -18,6 +18,19 @@
   of a batch or a snapshot), ``RELAY_PAGE_BATCHES`` (1000 batches) and ``RELAY_PAGE_BYTES``
   (4 MiB) per pull, ``RELAY_PAGE_BLOBS`` (1000 per list). Not announced:
   ``RELAY_CHALLENGES_PER_DEVICE`` (4 nonces a device holds at once).
+- Invitations (section 3.4): ``RELAY_INVITES_PER_DAY`` (10 per space) and
+  ``RELAY_INVITE_BOX_BYTES`` (4096, the sealed request of a joiner), both announced.
+- Push wake-ups (section 3.5, ``housecairn_relay/push.py``), all off by default:
+  ``RELAY_APNS_KEY_FILE`` (the publisher's ``.p8`` token key), ``RELAY_APNS_KEY_ID``,
+  ``RELAY_APNS_TEAM_ID`` and ``RELAY_APNS_TOPIC`` (the bundle id of the app), all four for
+  APNs; ``RELAY_FCM_SERVICE_ACCOUNT_FILE`` (the JSON of a service account) for FCM;
+  ``RELAY_PUSH_GATEWAY`` (an ``https://`` URL) to forward the wake-ups of a platform without
+  credentials to a push gateway. ``RELAY_WAKE_INTERVAL`` (1200 seconds between two
+  wake-ups of a device, announced).
+- ``RELAY_MODE``: ``relay`` (default), or ``gateway`` to serve only ``GET /v1/info`` and
+  ``POST /v1/wake`` with the push credentials above, limited by
+  ``RELAY_GATEWAY_WAKES_PER_RELAY`` (3600 an hour per address) and
+  ``RELAY_GATEWAY_WAKES_PER_TOKEN`` (12 an hour per push token).
 - ``RELAY_PROXIES``: the number of reverse proxies in front of the relay, so that the address
   of a client is read from ``X-Forwarded-For`` (0 by default: the address of the connection).
 """
@@ -74,6 +87,18 @@ RELAY_PAGE_BATCHES = env.int("RELAY_PAGE_BATCHES", default=1000)
 RELAY_PAGE_BYTES = env.int("RELAY_PAGE_BYTES", default=4 * 1024 * 1024)
 RELAY_PAGE_BLOBS = env.int("RELAY_PAGE_BLOBS", default=1000)
 RELAY_CHALLENGES_PER_DEVICE = env.int("RELAY_CHALLENGES_PER_DEVICE", default=4)
+RELAY_INVITES_PER_DAY = env.int("RELAY_INVITES_PER_DAY", default=10)
+RELAY_INVITE_BOX_BYTES = env.int("RELAY_INVITE_BOX_BYTES", default=4096)
+RELAY_MODE = env.str("RELAY_MODE", default="relay")
+RELAY_APNS_KEY_FILE = env.str("RELAY_APNS_KEY_FILE", default="")
+RELAY_APNS_KEY_ID = env.str("RELAY_APNS_KEY_ID", default="")
+RELAY_APNS_TEAM_ID = env.str("RELAY_APNS_TEAM_ID", default="")
+RELAY_APNS_TOPIC = env.str("RELAY_APNS_TOPIC", default="")
+RELAY_FCM_SERVICE_ACCOUNT_FILE = env.str("RELAY_FCM_SERVICE_ACCOUNT_FILE", default="")
+RELAY_PUSH_GATEWAY = env.str("RELAY_PUSH_GATEWAY", default="")
+RELAY_WAKE_INTERVAL = env.int("RELAY_WAKE_INTERVAL", default=20 * 60)
+RELAY_GATEWAY_WAKES_PER_RELAY = env.int("RELAY_GATEWAY_WAKES_PER_RELAY", default=3600)
+RELAY_GATEWAY_WAKES_PER_TOKEN = env.int("RELAY_GATEWAY_WAKES_PER_TOKEN", default=12)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 USE_TZ = True
@@ -99,10 +124,15 @@ SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "no-referrer"
 
 # Errors only, with the method and the path: never a header, a body, a token or a key
-# (tests/test_logs.py).
+# (tests/test_logs.py). httpx logs every request with its URL at INFO, and an APNs URL
+# holds a push token: httpx and the libraries under it stay at WARNING whatever the root
+# level (tests/test_push.py).
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {
+        name: {"level": "WARNING"} for name in ("httpx", "httpcore", "h2", "hpack", "hyperframe")
+    },
 }
