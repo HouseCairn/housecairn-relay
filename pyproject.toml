@@ -25,6 +25,9 @@ dependencies = [
   # ES256 and RS256 signatures of their JSON Web Tokens. Used only when push is configured.
   "httpx[http2]>=0.28.1",
   "pyjwt[crypto]>=2.10",
+  # The application server of the container image, as in the web application
+  # (relay_project/entrypoint.py).
+  "gunicorn>=23",
 ]
 
 [project.optional-dependencies]
