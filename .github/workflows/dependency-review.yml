@@ -1,9 +1,8 @@
-# Dependency review of each pull request (docs/adr/0014): fails on a new
-# dependency with a known vulnerability of moderate severity or more, or with a
-# license outside the list of licenses compatible with AGPL-3.0-only. On a merge
-# queue entry the action compares the entry with its base (`merge_group.base_sha`
-# and `head_sha`), so the dependencies are reviewed again against the
-# advisories of that moment (docs/adr/0040).
+# Dependency review of each pull request, as in the web repository (HouseCairn/housecairn,
+# its docs/adr/0014): fails on a new dependency with a known vulnerability of moderate
+# severity or more, or with a license outside the list of licenses compatible with
+# AGPL-3.0-only. On a merge queue entry the action compares the entry with its base, so the
+# dependencies are reviewed again against the advisories of that moment.
 name: Dependency review
 
 on:
@@ -29,19 +28,14 @@ jobs:
         uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
           fail-on-severity: moderate
-          # SPDX identifiers whose terms allow combining with AGPL-3.0-only
-          # code (docs/adr/0014). Anything else, unknown licenses included,
-          # needs a decision recorded in an ADR before it can be added
-          # (MIT-CMU: Pillow, docs/adr/0030; BSD-2-Clause-Views, the FreeBSD
-          # wording of BSD-2-Clause: django-oauth-toolkit, docs/adr/0001, 0078).
+          # The list of the web repository, plus Python-2.0.1, the later wording of the
+          # Python license (Python-2.0 is already allowed), declared by typing-extensions and
+          # part of mypy, both of the dev group (type checking, not installed with the relay).
+          # Anything else, unknown licenses included, needs a decision of the maintainer
+          # before it can be added.
           allow-licenses: >-
             0BSD, AGPL-3.0-only, AGPL-3.0-or-later, Apache-2.0, BlueOak-1.0.0,
             BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, CC0-1.0, GPL-3.0-only,
             GPL-3.0-or-later, ISC, LGPL-2.1-or-later, LGPL-3.0-only, LGPL-3.0-or-later, MIT, MIT-0,
-            MIT-CMU, MPL-2.0, PSF-2.0, Python-2.0, Unlicense, Zlib
-          # docutils (documentation group, docs/adr/0016): its files are in the
-          # public domain or BSD-2-Clause; the license scan also finds the
-          # GPL texts shipped with files their author relicensed to BSD-2-Clause,
-          # so no SPDX expression of it can be in the list above.
-          allow-dependencies-licenses: pkg:pypi/docutils
+            MIT-CMU, MPL-2.0, PSF-2.0, Python-2.0, Python-2.0.1, Unlicense, Zlib
           comment-summary-in-pr: never
