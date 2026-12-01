@@ -7,7 +7,7 @@
 # Starts the image with a read-only root file system, no capability, no privilege escalation
 # and an empty volume on /data, and no writable /tmp, then checks that it becomes healthy,
 # answers GET /v1/info, runs as an unprivileged user, cannot write outside /data, creates a
-# space and stores a batch sent by a small client (the protocol vectors of tests/fixtures),
+# space and stores a batch and a blob sent by a small client (the protocol vectors of tests/fixtures),
 # runs its retention at start, stops cleanly on SIGTERM, keeps its data across a restart
 # without migrating twice, and stops when one of its processes dies.
 # Every check prints PASS or FAIL and is added to the job summary.
@@ -118,13 +118,14 @@ in_container sh -c 'touch /data/probe && rm /data/probe' || fail "/data is not w
 pass "/data is writable"
 
 client first || fail "the client could not create a space and store a batch"
-pass "client: space created, member added, batch vector stored and pulled back at position 1"
+pass "client: space created, member added, batch vector stored and pulled back at position 1, blob vector stored and read back"
 
 in_container test -f /data/relay.sqlite3 || fail "no SQLite database in /data"
-in_container test -d /data/files || fail "no files directory in /data"
+files=$(in_container sh -c 'ls /data/files | wc -l')
+[ "$files" = 1 ] || fail "$files files in /data/files, expected the one blob"
 db_mode=$(in_container stat -c '%a %u:%g' /data/relay.sqlite3)
 [ "$db_mode" = "600 10001:10001" ] || fail "database file is $db_mode, expected 600 10001:10001"
-pass "database /data/relay.sqlite3 (mode 600, owned by 10001) and /data/files"
+pass "database /data/relay.sqlite3 (mode 600, owned by 10001) and the blob in /data/files"
 
 changes=$(docker diff "$NAME")
 [ -z "$changes" ] || fail "files changed outside /data: $changes"
@@ -158,7 +159,7 @@ new_logs=$(tail -n +"$((logs_before + 1))" <<<"$logs")
 grep -q 'No migrations to apply' <<<"$new_logs" || fail "migrations were not idempotent on restart"
 pass "migrations on restart: No migrations to apply"
 client again || fail "the batch stored before the restart is missing"
-pass "client after the restart: the batch is still at position 1"
+pass "client after the restart: the batch is still at position 1, the blob is still there"
 
 # --- A process that dies stops the container ---------------------------------------------
 in_container python -c '

@@ -7,9 +7,10 @@ Runs in a container of the image itself, which has PyNaCl, against the relay und
 the protocol vectors the tests use (tests/fixtures):
 
 - ``first``: creates the space of the vectors, adds the member device with the admin's
-  token, then sends the batch vector as the member and pulls it back at position 1;
-- ``again``: after a restart on the same volume, the member authenticates again and pulls the
-  same batch at position 1.
+  token, then, as the member, sends the batch vector and pulls it back at position 1, and
+  stores the first blob vector (a file of the files directory) and reads it back;
+- ``again``: after a restart on the same volume, the member authenticates again and reads the
+  same batch and blob.
 
 Prints one line per step and exits non-zero at the first unexpected answer.
 """
@@ -102,6 +103,9 @@ def main() -> None:
     space = bytes.fromhex(record["space"])
     log = record["record"]["valid"]["log"]
     batch = bytes.fromhex(data["batch"]["valid"][0]["bytes"])
+    blob = data["blob"]["valid"][0]
+    blob_bytes = bytes.fromhex(blob["bytes"])
+    blob_url = f"/v1/spaces/{b64(space)}/blobs/{b64(bytes.fromhex(blob['id']))}"
     relay = Relay(base)
     s = b64(space)
 
@@ -125,12 +129,19 @@ def main() -> None:
         expect("batch vector sent", status, 201, raw)
         if json.loads(raw) != {"pos": 1}:
             sys.exit(f"FAIL: batch stored at {raw!r}, expected position 1")
+        status, raw = relay.call("PUT", blob_url, blob_bytes, "application/octet-stream", member)
+        expect("blob vector stored", status, 201, raw)
 
     status, body = relay.json("GET", f"/v1/spaces/{s}/batches", token=member)
     expect("batches pulled", status, 200, body)
     if body != {"batches": [{"pos": 1, "data": b64(batch)}], "more": False}:
         sys.exit("FAIL: the pulled batch is not the vector sent, at position 1")
     say(f"ok: the batch vector ({len(batch)} bytes) is pulled back unchanged at position 1")
+    status, raw = relay.call("GET", blob_url, token=member)
+    expect("blob read", status, 200, raw[:100])
+    if raw != blob_bytes:
+        sys.exit("FAIL: the blob read is not the vector stored")
+    say(f"ok: the blob vector ({len(blob_bytes)} bytes) is read back unchanged")
 
 
 if __name__ == "__main__":
