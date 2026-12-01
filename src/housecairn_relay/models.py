@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""What the relay stores: ids, public keys, signed records, sealed key envelopes, auth
+nonces and hashed tokens. Never a clear text of a family, never a secret key."""
+
+from django.db import models
+
+
+class Space(models.Model):
+    """The encrypted copy of one family's data (protocol section 1)."""
+
+    id = models.CharField(primary_key=True, max_length=22)  # b64 of 16 bytes
+    created_at = models.DateTimeField(auto_now_add=True)
+    # Kept from the verified log after each record, for GET /v1/recovery/{id} and the head.
+    # One space per recovery key: the lookup by recovery id has one answer at most.
+    recovery_id = models.CharField(max_length=22, unique=True)
+    epoch = models.PositiveIntegerField(default=1)
+    log_last = models.PositiveIntegerField(default=0)  # n of the last record
+
+    def __str__(self) -> str:
+        return self.id
+
+
+class Record(models.Model):
+    """One record of the membership log (section 2.5), as the bytes it was signed as."""
+
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="records")
+    n = models.PositiveIntegerField()
+    payload = models.BinaryField()
+    sig = models.BinaryField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["space", "n"], name="relay_record_space_n"),
+        ]
+        ordering = ["n"]
+
+    def __str__(self) -> str:
+        return f"{self.space_id}#{self.n}"
+
+
+class Envelope(models.Model):
+    """A key envelope (section 2.6): the key of an epoch sealed to one device. The relay
+    cannot open it."""
+
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="envelopes")
+    epoch = models.PositiveIntegerField()
+    device = models.CharField(max_length=22)
+    sealed = models.BinaryField()
+    by = models.CharField(max_length=22)
+    sig = models.BinaryField()
+    # SHA-256 of the envelope as sent (epoch, device, sealed, by, sig): the same envelope
+    # posted twice is stored once.
+    digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["space", "digest"], name="relay_envelope_once"),
+        ]
+        indexes = [models.Index(fields=["space", "device"], name="relay_envelope_device")]
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        return f"{self.space_id}:{self.epoch}:{self.device}"
+
+
+class Challenge(models.Model):
+    """A nonce given by POST /v1/auth/challenge, used once, until ``expires``."""
+
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="+")
+    device = models.CharField(max_length=22)
+    nonce = models.BinaryField()
+    expires = models.DateTimeField()
+
+    def __str__(self) -> str:
+        return f"{self.space_id}:{self.device}"
+
+
+class Token(models.Model):
+    """A bearer token of one device of one space, stored as its SHA-256 only."""
+
+    key_hash = models.CharField(max_length=64, unique=True)
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="+")
+    device = models.CharField(max_length=22)
+    expires = models.DateTimeField()
+
+    class Meta:
+        indexes = [models.Index(fields=["space", "device"], name="relay_token_device")]
+
+    def __str__(self) -> str:
+        return f"{self.space_id}:{self.device}"

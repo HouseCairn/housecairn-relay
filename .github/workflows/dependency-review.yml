@@ -1,0 +1,44 @@
+# Dependency review of each pull request, as in the web repository (HouseCairn/housecairn,
+# its docs/adr/0014): fails on a new dependency with a known vulnerability of moderate
+# severity or more, or with a license outside the list of licenses compatible with
+# AGPL-3.0-only. On a merge queue entry the action compares the entry with its base, so the
+# dependencies are reviewed again against the advisories of that moment.
+name: Dependency review
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A merge queue entry has no pull request number: its own branch is its group.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          fail-on-severity: moderate
+          # The list of the web repository. Anything else, unknown licenses included, needs
+          # a decision of the maintainer before it can be added.
+          allow-licenses: >-
+            0BSD, AGPL-3.0-only, AGPL-3.0-or-later, Apache-2.0, BlueOak-1.0.0,
+            BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, CC0-1.0, GPL-3.0-only,
+            GPL-3.0-or-later, ISC, LGPL-2.1-or-later, LGPL-3.0-only, LGPL-3.0-or-later, MIT, MIT-0,
+            MIT-CMU, MPL-2.0, PSF-2.0, Python-2.0, Unlicense, Zlib
+          # mypy (BSD-2-Clause AND MIT AND Python-2.0 AND Python-2.0.1) and typing-extensions
+          # (Python-2.0.1, the later wording of the Python license): both of the dev group
+          # only (type checking, not installed with the relay). An exception per package, as
+          # the web repository does for docutils, so that Python-2.0.1 stays refused for any
+          # other dependency.
+          allow-dependencies-licenses: pkg:pypi/mypy, pkg:pypi/typing-extensions
+          comment-summary-in-pr: never
