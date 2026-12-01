@@ -21,6 +21,10 @@ dependencies = [
   # Ed25519 signatures only (libsodium). The relay never decrypts: a test fails when
   # its code reaches a decryption function (tests/test_never_decrypts.py).
   "pynacl>=1.6.2",
+  # Push wake-ups (push.py): HTTP/2 to APNs and HTTPS to FCM or a push gateway, and the
+  # ES256 and RS256 signatures of their JSON Web Tokens. Used only when push is configured.
+  "httpx[http2]>=0.28.1",
+  "pyjwt[crypto]>=2.10",
 ]
 
 [project.optional-dependencies]

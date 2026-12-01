@@ -54,6 +54,9 @@ def test_info_and_the_protocol_header(client: APIClient) -> None:
         "batches_per_page": 1000,
         "page_bytes": 4 * 1024 * 1024,
         "blobs_per_page": 1000,
+        "invites_per_day": 10,
+        "invite_box_bytes": 4096,
+        "wake_interval": 1200,
     }
 
 

@@ -4,7 +4,8 @@ greatest ``covers`` (the most recent first when two cover the same position), an
 first of them. Another snapshot goes as soon as a new one arrives (``PUT …/snapshot``). The
 batches up to the smaller ``covers`` of the two kept, never past ``space.pos``, go 30 days
 after the more recent of the two arrived, never sooner. Run by ``manage.py prune_relay``,
-which also removes the temporary files an interrupted upload left behind."""
+which also removes the temporary files an interrupted upload left behind and the expired
+invitations of section 3.4."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from . import storage
-from .models import Hits, Snapshot, Space
+from .models import Hits, Invite, Snapshot, Space
+from .throttling import DAILY, day_of
 
 DELAY = timedelta(days=30)
 KEPT_SNAPSHOTS = 2
@@ -29,6 +31,7 @@ class Pruned:
     snapshots: int = 0
     batches: int = 0
     uploads: int = 0
+    invites: int = 0
 
 
 def ranked(space: Space) -> QuerySet[Snapshot]:
@@ -84,6 +87,9 @@ def prune(now: datetime | None = None) -> Pruned:
         total.snapshots += done.snapshots
         total.batches += done.batches
     total.uploads = storage.remove_stale_uploads(now - STALE_UPLOAD)
-    # Counts of the rate limits from hours before this one.
-    Hits.objects.filter(window__lt=now - timedelta(hours=1)).delete()
+    total.invites, _ = Invite.objects.filter(expires__lte=now).delete()
+    # Counts of the rate limits from hours before this one, and daily counts of days before
+    # this one.
+    Hits.objects.filter(window__lt=now - timedelta(hours=1)).exclude(key__startswith=DAILY).delete()
+    Hits.objects.filter(key__startswith=DAILY, window__lt=day_of(now)).delete()
     return total

@@ -17,7 +17,7 @@ from nacl.signing import VerifyKey
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from . import limits, retention, storage
+from . import limits, push, retention, storage
 from .errors import error
 from .membership import Forbidden, is_epoch
 from .models import Batch, Blob, Snapshot, Space
@@ -151,6 +151,9 @@ class BatchesView(SpaceScopedView):
                     digest=digest,
                 )
                 locked.save(update_fields=["pos"])
+                # The other devices are woken once the batch is committed, out of this
+                # request: the answer never depends on a wake-up.
+                push.schedule(locked.id, header["device"])
         except IntegrityError:  # pragma: no cover -- the space row is locked first
             return error(409, "Another batch has this device and seq.")
         except Rejected as exc:

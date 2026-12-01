@@ -51,13 +51,29 @@ the code does today, from the
   two fixed ones, `record_bytes` and `envelopes_per_request`. One more setting,
   `RELAY_CHALLENGES_PER_DEVICE`, the nonces a device holds at once, is not announced.
 
-Not there yet: invitations, push, entitlements and the container image.
+- invitations (section 3.4): an admin registers the proof of an invitation for at most 15
+  minutes (10 a day per space); one claim only, without a token, limited per address, with
+  the same 404 for an invitation that is unknown, used, expired or claimed with a wrong
+  proof; the claim (`nonce`, sealed `box`) is read back or deleted by the inviting device
+  only; `prune_relay` drops expired invitations;
+- push (section 3.5, push part): each device registers or removes its push token; an
+  accepted batch wakes the other devices of the space, at most once every 20 minutes per
+  device, after the batch is committed and out of its request, with a wake-up that carries
+  nothing (APNs background push of priority 5, FCM data message with no key). APNs and FCM
+  are woken directly when their credentials are set, otherwise through a push gateway
+  (`RELAY_PUSH_GATEWAY`), otherwise not at all. A token the push service reports gone is
+  deleted; tokens are never logged. With `RELAY_MODE=gateway` the same project is a push
+  gateway: `POST /v1/wake {"platform", "token", "sandbox"}`, nothing stored, limits per
+  address of a relay and per push token. Tested against fake servers only, not yet against
+  the real APNs and FCM.
+
+Not there yet: entitlements and the store notifications, and the container image.
 
 ## How it is built
 
 A reusable Django app, `housecairn_relay`, in a small standalone project (`relay_project`):
-Python 3.13, Django 5.2 LTS, Django REST framework, PyNaCl for Ed25519 signatures, SQLite by
-default and PostgreSQL as an option. The decisions are in
+Python 3.13, Django 5.2 LTS, Django REST framework, PyNaCl for Ed25519 signatures, httpx
+(with h2) and PyJWT for push wake-ups, SQLite by default and PostgreSQL as an option. The decisions are in
 [ADR 0005](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/adr/0005-relay-server.md)
 of the mobile repository, and what the relay can and cannot see in its
 [threat model](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/threat-model.md).
@@ -71,7 +87,9 @@ uv run pytest
 
 Settings are environment variables: `DATABASE_URL` (SQLite in `data/` by default),
 `ALLOWED_HOSTS`, `DEBUG`, `RELAY_FILES_DIR` (`data/files` by default), the limits
-(`RELAY_SPACE_BYTES` and the others) and `RELAY_PROXIES`; see `src/relay_project/settings.py`.
+(`RELAY_SPACE_BYTES` and the others), `RELAY_PROXIES`, the push credentials
+(`RELAY_APNS_*`, `RELAY_FCM_SERVICE_ACCOUNT_FILE`), `RELAY_PUSH_GATEWAY` and `RELAY_MODE`;
+see `src/relay_project/settings.py`.
 Run `uv run python manage.py prune_relay` once a day.
 
 ## Related
