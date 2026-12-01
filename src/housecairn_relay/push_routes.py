@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 from datetime import timedelta
 
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
@@ -35,15 +36,12 @@ class PushView(SpaceScopedView):
             target = push.parse_target(request.data)
         except Rejected as exc:
             return _refusal(exc)
-        PushToken.objects.update_or_create(
-            space=space,
-            device=user.device,
-            defaults={
-                "platform": target.platform,
-                "token": target.token,
-                "sandbox": target.sandbox,
-            },
-        )
+        values = {"platform": target.platform, "token": target.token, "sandbox": target.sandbox}
+        try:
+            with transaction.atomic():
+                PushToken.objects.update_or_create(space=space, device=user.device, defaults=values)
+        except IntegrityError:  # pragma: no cover -- the same device, at the same time
+            PushToken.objects.filter(space=space, device=user.device).update(**values)
         return Response(status=204)
 
     def delete(self, request: Request, s: str) -> Response:
