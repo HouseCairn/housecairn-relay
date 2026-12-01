@@ -28,14 +28,17 @@ jobs:
         uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
           fail-on-severity: moderate
-          # The list of the web repository, plus Python-2.0.1, the later wording of the
-          # Python license (Python-2.0 is already allowed), declared by typing-extensions and
-          # part of mypy, both of the dev group (type checking, not installed with the relay).
-          # Anything else, unknown licenses included, needs a decision of the maintainer
-          # before it can be added.
+          # The list of the web repository. Anything else, unknown licenses included, needs
+          # a decision of the maintainer before it can be added.
           allow-licenses: >-
             0BSD, AGPL-3.0-only, AGPL-3.0-or-later, Apache-2.0, BlueOak-1.0.0,
             BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, CC0-1.0, GPL-3.0-only,
             GPL-3.0-or-later, ISC, LGPL-2.1-or-later, LGPL-3.0-only, LGPL-3.0-or-later, MIT, MIT-0,
-            MIT-CMU, MPL-2.0, PSF-2.0, Python-2.0, Python-2.0.1, Unlicense, Zlib
+            MIT-CMU, MPL-2.0, PSF-2.0, Python-2.0, Unlicense, Zlib
+          # mypy (BSD-2-Clause AND MIT AND Python-2.0 AND Python-2.0.1) and typing-extensions
+          # (Python-2.0.1, the later wording of the Python license): both of the dev group
+          # only (type checking, not installed with the relay). An exception per package, as
+          # the web repository does for docutils, so that Python-2.0.1 stays refused for any
+          # other dependency.
+          allow-dependencies-licenses: pkg:pypi/mypy, pkg:pypi/typing-extensions
           comment-summary-in-pr: never

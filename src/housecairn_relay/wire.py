@@ -13,6 +13,14 @@ class Rejected(Exception):  # noqa: N818 -- a refusal, read as such by the views
     """A value of a request is not of the form the protocol gives."""
 
 
+class TooLarge(Rejected):
+    """A value of a request is over a limit of ``GET /v1/info`` (section 3.6: 413)."""
+
+    def __init__(self, what: str, limit: int) -> None:
+        super().__init__(f"{what} is over {limit} bytes")
+        self.limit = limit
+
+
 def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 

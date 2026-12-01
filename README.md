@@ -20,7 +20,12 @@ the code does today, from the
   stored hashed (`POST /v1/auth/challenge`, `POST /v1/auth/token`);
 - the membership log, verified from its first record before each new one is stored
   (section 2.5), the key envelopes of the calling device, the head of a space, deleting a
-  space, and finding a space from its recovery key (section 3.2).
+  space, and finding a space from its recovery key (section 3.2);
+- rules the relay holds beyond the shapes of the protocol: one space per recovery key, key
+  envelopes signed by an admin or the recovery key (section 2.6) and stored once, a nonce
+  used once even by two requests at the same time, the same answer for every refused
+  authentication, and a 4xx of section 3.6, never a server error, on input that is not what
+  the protocol gives (`too_large` 413 over a limit).
 
 Not there yet: batches, snapshots, files, quotas, invitations, push and the container image.
 The head of a space answers zero for the batch, snapshot and usage fields until they are.

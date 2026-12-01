@@ -4,6 +4,8 @@ records and sealed envelopes; it verifies signatures and never decrypts anything
 
 from __future__ import annotations
 
+import hashlib
+import re
 import secrets
 import struct
 from typing import Any
@@ -27,17 +29,23 @@ from .auth import (
     new_token,
 )
 from .errors import error
-from .membership import Forbidden
+from .membership import RECORD_BYTES, Forbidden, is_epoch
 from .models import Challenge, Envelope, Record, Space, Token
-from .wire import Rejected, b64, unb64
+from .wire import Rejected, TooLarge, b64, unb64
 
 # Limits this relay applies, announced by GET /v1/info (section 3.6).
 LIMITS = {
-    "record_bytes": 8192,
+    "record_bytes": RECORD_BYTES,
     "envelopes_per_request": 64,
 }
 ENVELOPE_CONTEXT = b"hckey1"
 SEALED_KEY_BYTES = 32 + 48  # crypto_box_seal of a 32-byte epoch key
+# The index of ?after=: digits only, at most 18 (below 2**63 on every database).
+_INDEX = re.compile(r"[0-9]{1,18}")
+# One answer for every refused authentication, whatever the cause (unknown or expired
+# nonce, device not in the space, bad signature): the answer tells nothing of the space.
+AUTH_FAILED = "Authentication failed."
+RECOVERY_IN_USE = "This recovery key is the one of another space."
 
 
 class PublicView(APIView):
@@ -65,7 +73,7 @@ def _parse_envelope(data: object) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise Rejected("envelope is not an object")
     epoch = data.get("epoch")
-    if not isinstance(epoch, int) or isinstance(epoch, bool) or not 1 <= epoch < 2**32:
+    if not is_epoch(epoch):
         raise Rejected("envelope epoch")
     return {
         "epoch": epoch,
@@ -77,11 +85,13 @@ def _parse_envelope(data: object) -> dict[str, Any]:
 
 
 def _check_envelope(space: bytes, state: membership.State, env: dict[str, Any]) -> None:
-    """The signer is a device of the log (or its recovery key) and the signature of section
-    2.6 verifies against its key. Which envelopes a phone trusts is the phone's decision."""
+    """Section 2.6: the signer is an admin of the log not removed, or the current recovery
+    key, and the signature verifies against its key. The phones post envelopes as these two
+    only (``lib/sync/family/family_space.dart`` of the mobile repository); which envelopes
+    a phone trusts stays the phone's decision."""
     signer = state.device(env["by"])
-    if signer is None:
-        raise Forbidden("envelope signer unknown")
+    if signer is None or not state.is_admin(env["by"]):
+        raise Forbidden("envelope signer is not an admin")
     message = (
         ENVELOPE_CONTEXT + space + struct.pack(">I", env["epoch"]) + env["device"] + env["sealed"]
     )
@@ -91,7 +101,15 @@ def _check_envelope(space: bytes, state: membership.State, env: dict[str, Any]) 
         raise Forbidden("envelope signature") from exc
 
 
-def _store_envelopes(space: Space, state: membership.State, items: object) -> None:
+def _digest(env: dict[str, Any]) -> str:
+    return hashlib.sha256(
+        struct.pack(">I", env["epoch"]) + env["device"] + env["sealed"] + env["by"] + env["sig"]
+    ).hexdigest()
+
+
+def _store_envelopes(space: Space, state: membership.State, items: object) -> int:
+    """Stores the envelopes ``items``, all checked first; one already stored, or twice in
+    ``items``, is stored once. Returns the number of envelopes new to the relay."""
     if not isinstance(items, list):
         raise Rejected("envelopes is not a list")
     if len(items) > LIMITS["envelopes_per_request"]:
@@ -100,7 +118,13 @@ def _store_envelopes(space: Space, state: membership.State, items: object) -> No
     parsed = [_parse_envelope(item) for item in items]
     for env in parsed:
         _check_envelope(space_bytes, state, env)
-    Envelope.objects.bulk_create(
+    unique = {_digest(env): env for env in parsed}
+    known = set(
+        Envelope.objects.filter(space=space, digest__in=list(unique)).values_list(
+            "digest", flat=True
+        )
+    )
+    new = [
         Envelope(
             space=space,
             epoch=env["epoch"],
@@ -108,12 +132,19 @@ def _store_envelopes(space: Space, state: membership.State, items: object) -> No
             sealed=env["sealed"],
             by=b64(env["by"]),
             sig=env["sig"],
+            digest=digest,
         )
-        for env in parsed
-    )
+        for digest, env in unique.items()
+        if digest not in known
+    ]
+    # A request posting the same envelope at the same time is not an error either.
+    Envelope.objects.bulk_create(new, ignore_conflicts=True)
+    return len(new)
 
 
 def _refusal(exc: Rejected) -> Response:
+    if isinstance(exc, TooLarge):
+        return error(413, str(exc), limit=exc.limit)
     if isinstance(exc, Forbidden):
         return error(403, str(exc))
     return error(400, str(exc))
@@ -138,22 +169,22 @@ class SpacesView(PublicView):
             body = _body(request)
             space_bytes = unb64(body.get("space"), length=16, what="space")
             genesis = membership.Record.parse(body.get("genesis"))
-            if len(genesis.payload) > LIMITS["record_bytes"]:
-                raise Rejected("record too large")
             state = membership.verify(space_bytes, [genesis])
             if state.recovery is None:  # pragma: no cover -- set by every valid genesis
                 raise Rejected("genesis without a recovery key")
-            space_id = b64(space_bytes)
+            space_id, recovery_id = b64(space_bytes), b64(state.recovery.id)
             with transaction.atomic():
                 if Space.objects.filter(id=space_id).exists():
                     return error(409, "A space with this id exists.")
+                if Space.objects.filter(recovery_id=recovery_id).exists():
+                    return error(409, RECOVERY_IN_USE)
                 space = Space.objects.create(
-                    id=space_id, recovery_id=b64(state.recovery.id), epoch=1, log_last=0
+                    id=space_id, recovery_id=recovery_id, epoch=1, log_last=0
                 )
                 Record.objects.create(space=space, n=0, payload=genesis.payload, sig=genesis.sig)
                 _store_envelopes(space, state, body.get("envelopes", []))
-        except IntegrityError:
-            return error(409, "A space with this id exists.")
+        except IntegrityError:  # the same space or recovery key, created at the same time
+            return error(409, "A space with this id or this recovery key exists.")
         except Rejected as exc:
             return _refusal(exc)
         return Response({"space": space_id}, status=201)
@@ -189,24 +220,24 @@ class TokenView(PublicView):
         except Rejected as exc:
             return _refusal(exc)
         space_id, device_id = b64(space_bytes), b64(device)
-        with transaction.atomic():
-            # Used once, whatever the outcome.
-            challenge = Challenge.objects.filter(
-                space_id=space_id, device=device_id, nonce=nonce
-            ).first()
-            if challenge is not None:
-                challenge.delete()
-        if challenge is None or challenge.expires <= timezone.now():
-            return error(401, "Unknown or expired nonce.")
-        space = Space.objects.get(id=space_id)
+        # Used once, whatever the outcome, and taken in one DELETE: of two requests with
+        # the same nonce, only the one whose DELETE removed the row goes on.
+        used, _ = Challenge.objects.filter(
+            space_id=space_id, device=device_id, nonce=nonce, expires__gt=timezone.now()
+        ).delete()
+        if used != 1:
+            return error(401, AUTH_FAILED)
+        space = Space.objects.filter(id=space_id).first()
+        if space is None:  # pragma: no cover -- deleted between the DELETE and this read
+            return error(401, AUTH_FAILED)
         state = stored_state(space)
         member = state.device(device)
         if member is None or member.removed:
-            return error(401, "This device is not in the space.")
+            return error(401, AUTH_FAILED)
         try:
             VerifyKey(member.sign_pk).verify(auth_message(space_bytes, device, nonce), sig)
         except BadSignatureError:
-            return error(401, "Bad signature.")
+            return error(401, AUTH_FAILED)
         token = new_token()
         Token.objects.filter(expires__lte=timezone.now()).delete()
         Token.objects.create(
@@ -262,7 +293,8 @@ class LogView(SpaceScopedView):
         records = space.records.order_by("n")
         after = request.query_params.get("after")
         if after is not None:
-            if not after.isdigit():
+            # isdigit() takes "²" and int() refuses more than 4300 digits: a pattern only.
+            if not _INDEX.fullmatch(after):
                 return error(400, "after is not an integer.")
             records = records.filter(n__gt=int(after))
         return Response(
@@ -279,8 +311,6 @@ class LogView(SpaceScopedView):
             return error(403, "The token is not one of this space.")
         try:
             record = membership.Record.parse(request.data)
-            if len(record.payload) > LIMITS["record_bytes"]:
-                raise Rejected("record too large")
             with transaction.atomic():
                 locked = Space.objects.select_for_update().get(id=space.id)
                 if record.n != locked.log_last + 1:
@@ -288,22 +318,28 @@ class LogView(SpaceScopedView):
                 state = stored_state(locked)
                 previous_recovery = state.recovery
                 membership.apply(state, record)
+                if state.recovery is None:  # pragma: no cover -- set by the genesis
+                    raise Rejected("log without a recovery key")
+                recovery_id = b64(state.recovery.id)
+                if (
+                    record.type == "recovery"
+                    and Space.objects.filter(recovery_id=recovery_id).exclude(id=locked.id).exists()
+                ):
+                    return error(409, RECOVERY_IN_USE)
                 Record.objects.create(
                     space=locked, n=record.n, payload=record.payload, sig=record.sig
                 )
-                if state.recovery is None:  # pragma: no cover -- set by the genesis
-                    raise Rejected("log without a recovery key")
                 locked.log_last = record.n
                 locked.epoch = state.epoch
-                locked.recovery_id = b64(state.recovery.id)
+                locked.recovery_id = recovery_id
                 locked.save(update_fields=["log_last", "epoch", "recovery_id"])
                 # A removed device, or a replaced recovery key, keeps no token.
                 if record.type == "remove":
                     Token.objects.filter(space=locked, device=record.fields["device"]).delete()
                 if record.type == "recovery" and previous_recovery is not None:
                     Token.objects.filter(space=locked, device=b64(previous_recovery.id)).delete()
-        except IntegrityError:
-            return error(409, "n is not the next index of the log.")
+        except IntegrityError:  # a record or a recovery key stored at the same time
+            return error(409, "n is not the next index of the log, or the recovery key is used.")
         except Rejected as exc:
             return _refusal(exc)
         return Response(status=201)
@@ -338,10 +374,11 @@ class KeysView(SpaceScopedView):
         try:
             body = _body(request)
             with transaction.atomic():
-                _store_envelopes(space, stored_state(space), body.get("envelopes"))
+                new = _store_envelopes(space, stored_state(space), body.get("envelopes"))
         except Rejected as exc:
             return _refusal(exc)
-        return Response(status=201)
+        # 200 when every envelope was already there: nothing was created.
+        return Response(status=201 if new else 200)
 
 
 class SpaceView(SpaceScopedView):

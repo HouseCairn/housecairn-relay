@@ -50,7 +50,8 @@ USE_I18N = False
 # JSON in, JSON out; the relay has no user model and no browsable pages.
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
-    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    # DRF's JSON parser, with a body nested too deep refused as a 400 (parsers.py).
+    "DEFAULT_PARSER_CLASSES": ["housecairn_relay.parsers.SafeJSONParser"],
     "DEFAULT_AUTHENTICATION_CLASSES": ["housecairn_relay.auth.DeviceTokenAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["housecairn_relay.auth.IsDevice"],
     "EXCEPTION_HANDLER": "housecairn_relay.errors.exception_handler",

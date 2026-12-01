@@ -29,10 +29,19 @@ from typing import Any, TypeGuard
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
-from .wire import Rejected, b64, unb64
+from .wire import Rejected, TooLarge, b64, unb64
 
 TYPES = frozenset({"genesis", "add", "remove", "epoch", "recovery", "admin", "purge"})
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# The largest record payload this relay takes, announced by GET /v1/info (section 3.6).
+RECORD_BYTES = 8192
+# Epochs are stored in a PositiveIntegerField: 2**31 - 1 at most on every database.
+EPOCH_MAX = 2**31 - 1
+
+
+def is_epoch(value: object) -> TypeGuard[int]:
+    """A JSON integer from 1 to ``EPOCH_MAX``."""
+    return _is_int(value) and 1 <= value <= EPOCH_MAX
 
 
 class Forbidden(Rejected):
@@ -68,14 +77,18 @@ class Record:
 
     @classmethod
     def parse(cls, data: object) -> Record:
-        """Reads ``{"payload", "sig"}``; raises :class:`Rejected` when it is not a record."""
+        """Reads ``{"payload", "sig"}``; raises :class:`Rejected` when it is not a record,
+        :class:`TooLarge` when its payload is over ``RECORD_BYTES`` (checked before the
+        payload is read as JSON)."""
         if not isinstance(data, dict):
             raise Rejected("record is not an object")
         payload = unb64(data.get("payload"), what="payload")
+        if len(payload) > RECORD_BYTES:
+            raise TooLarge("record", RECORD_BYTES)
         sig = unb64(data.get("sig"), length=64, what="sig")
         try:
             fields = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as error:
+        except (UnicodeDecodeError, ValueError, RecursionError) as error:
             raise Rejected("payload is not JSON") from error
         if not isinstance(fields, dict):
             raise Rejected("payload is not an object")
@@ -212,7 +225,7 @@ def apply(state: State, record: Record) -> None:
             target.last_seq = last_seq
         elif rtype == "epoch":
             epoch = f.get("epoch")
-            if not _is_int(epoch) or epoch != state.epoch + 1:
+            if not is_epoch(epoch) or epoch != state.epoch + 1:
                 raise Rejected("record epoch")
             unb64(f.get("kc"), length=32, what="kc")
             state.epoch = epoch

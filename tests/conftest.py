@@ -5,13 +5,15 @@ one of their test devices."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import secrets
 import struct
 from pathlib import Path
 from typing import Any
 
 import pytest
-from nacl.public import PublicKey, SealedBox
+from nacl.public import PrivateKey, PublicKey, SealedBox
 from nacl.signing import SigningKey
 from rest_framework.test import APIClient
 
@@ -34,17 +36,57 @@ LOG: list[dict[str, str]] = VECTORS["record"]["valid"]["log"]
 
 
 class Phone:
-    """A test device of the vectors: its id and signing key."""
+    """A test device: one of the vectors by its name, or a new one with random keys."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str | None = None) -> None:
+        if name is None:
+            self.id = secrets.token_bytes(16)
+            self.sign = SigningKey.generate()
+            self.box_pk = PrivateKey.generate().public_key.encode()
+            return
         d = VECTORS["devices"][name]
         self.id = bytes.fromhex(d["id"])
         self.sign = SigningKey(bytes.fromhex(d["sign_seed"]))
         self.box_pk = bytes.fromhex(d["box_pk"])
 
+    def json(self) -> dict[str, str]:
+        """The device as a record names it (section 2.5)."""
+        return {
+            "id": b64(self.id),
+            "sign_pk": b64(self.sign.verify_key.encode()),
+            "box_pk": b64(self.box_pk),
+        }
+
 
 ADMIN = Phone("admin")
 MEMBER = Phone("member")
+# The recovery key of the vectors' genesis (LOG[0]): its public keys only.
+VECTOR_RECOVERY = {
+    key: b64(bytes.fromhex(VECTORS["record"]["recovery"][key]))
+    for key in ("id", "sign_pk", "box_pk")
+}
+
+
+def record(
+    space: bytes,
+    n: int,
+    previous: dict[str, str] | None,
+    by: Phone,
+    rtype: str,
+    **extra: Any,
+) -> dict[str, str]:
+    """A record of section 2.5, signed by ``by``, after ``previous`` (none at ``n = 0``)."""
+    fields: dict[str, Any] = {"v": 1, "space": b64(space), "n": n}
+    if previous is not None:
+        fields["prev"] = b64(hashlib.blake2b(unb64(previous["payload"]), digest_size=32).digest())
+    fields |= {"type": rtype, "by": b64(by.id), "c": "0193a1b2c3d40000", **extra}
+    payload = json.dumps(fields, separators=(",", ":")).encode()
+    return {"payload": b64(payload), "sig": b64(by.sign.sign(payload).signature)}
+
+
+def genesis(space: bytes, device: Phone, recovery: Phone | dict[str, str]) -> dict[str, str]:
+    rec = recovery if isinstance(recovery, dict) else recovery.json()
+    return record(space, 0, None, device, "genesis", device=device.json(), recovery=rec)
 
 
 def envelope(
@@ -84,8 +126,8 @@ def token_for(client: APIClient, phone: Phone, space: bytes = SPACE) -> Any:
     )
 
 
-def login(client: APIClient, phone: Phone) -> APIClient:
-    answer = token_for(client, phone)
+def login(client: APIClient, phone: Phone, space: bytes = SPACE) -> APIClient:
+    answer = token_for(client, phone, space)
     assert answer.status_code == 200, answer.content
     authed = APIClient()
     authed.credentials(HTTP_AUTHORIZATION="Bearer " + answer.json()["token"])

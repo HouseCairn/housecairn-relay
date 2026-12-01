@@ -53,7 +53,8 @@ class DeviceTokenAuthentication(authentication.BaseAuthentication):
         if not header:
             return None
         scheme, _, value = header.partition(" ")
-        if scheme.lower() != "bearer" or not value or " " in value:
+        # A token is b64 text: anything else is refused before it is hashed.
+        if scheme.lower() != "bearer" or not value or " " in value or not value.isascii():
             raise exceptions.AuthenticationFailed("Invalid authorization header.")
         token = (
             Token.objects.filter(key_hash=hash_token(value), expires__gt=timezone.now())

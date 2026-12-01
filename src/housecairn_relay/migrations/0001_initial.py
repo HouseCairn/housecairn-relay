@@ -17,7 +17,7 @@ class Migration(migrations.Migration):
             fields=[
                 ('id', models.CharField(max_length=22, primary_key=True, serialize=False)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('recovery_id', models.CharField(db_index=True, max_length=22)),
+                ('recovery_id', models.CharField(max_length=22, unique=True)),
                 ('epoch', models.PositiveIntegerField(default=1)),
                 ('log_last', models.PositiveIntegerField(default=0)),
             ],
@@ -55,12 +55,14 @@ class Migration(migrations.Migration):
                 ('sealed', models.BinaryField()),
                 ('by', models.CharField(max_length=22)),
                 ('sig', models.BinaryField()),
+                ('digest', models.CharField(max_length=64)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('space', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='envelopes', to='housecairn_relay.space')),
             ],
             options={
                 'ordering': ['id'],
                 'indexes': [models.Index(fields=['space', 'device'], name='relay_envelope_device')],
+                'constraints': [models.UniqueConstraint(fields=('space', 'digest'), name='relay_envelope_once')],
             },
         ),
         migrations.CreateModel(

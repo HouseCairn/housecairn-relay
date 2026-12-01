@@ -11,7 +11,8 @@ class Space(models.Model):
     id = models.CharField(primary_key=True, max_length=22)  # b64 of 16 bytes
     created_at = models.DateTimeField(auto_now_add=True)
     # Kept from the verified log after each record, for GET /v1/recovery/{id} and the head.
-    recovery_id = models.CharField(max_length=22, db_index=True)
+    # One space per recovery key: the lookup by recovery id has one answer at most.
+    recovery_id = models.CharField(max_length=22, unique=True)
     epoch = models.PositiveIntegerField(default=1)
     log_last = models.PositiveIntegerField(default=0)  # n of the last record
 
@@ -47,9 +48,15 @@ class Envelope(models.Model):
     sealed = models.BinaryField()
     by = models.CharField(max_length=22)
     sig = models.BinaryField()
+    # SHA-256 of the envelope as sent (epoch, device, sealed, by, sig): the same envelope
+    # posted twice is stored once.
+    digest = models.CharField(max_length=64)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["space", "digest"], name="relay_envelope_once"),
+        ]
         indexes = [models.Index(fields=["space", "device"], name="relay_envelope_device")]
         ordering = ["id"]
 

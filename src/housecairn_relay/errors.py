@@ -3,6 +3,8 @@
 
 from typing import Any
 
+from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.http import HttpRequest, JsonResponse
 from rest_framework import exceptions, status
 from rest_framework.response import Response
@@ -24,15 +26,27 @@ CODES = {
 }
 
 
-def error(status_code: int, detail: str) -> Response:
-    return Response(
-        {"error": CODES.get(status_code, "server_error"), "detail": detail}, status=status_code
-    )
+BODY_TOO_LARGE = "The body is over the size this relay takes."
+
+
+def error(status_code: int, detail: str, *, limit: int | None = None) -> Response:
+    body: dict[str, Any] = {"error": CODES.get(status_code, "server_error"), "detail": detail}
+    if limit is not None:
+        body["limit"] = limit
+    return Response(body, status=status_code)
+
+
+def _body_limit() -> int | None:
+    limit = settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+    return limit if isinstance(limit, int) else None
 
 
 def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | None:
     """DRF's handler, with the body of section 3.6. The detail of a parse error is replaced
-    by a fixed text, so that nothing of the request body comes back or reaches a log."""
+    by a fixed text, so that nothing of the request body comes back or reaches a log. A body
+    over ``DATA_UPLOAD_MAX_MEMORY_SIZE`` is a 413 ``too_large``, not Django's 400."""
+    if isinstance(exc, RequestDataTooBig):
+        return error(413, BODY_TOO_LARGE, limit=_body_limit())
     response = drf_exception_handler(exc, context)
     if response is None:
         return None
@@ -53,6 +67,8 @@ def _json(status_code: int, detail: str) -> JsonResponse:
 
 
 def bad_request(request: HttpRequest, exception: Exception) -> JsonResponse:
+    if isinstance(exception, RequestDataTooBig):  # read outside a DRF view
+        return _json(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, BODY_TOO_LARGE)
     return _json(status.HTTP_400_BAD_REQUEST, "Bad request.")
 
 

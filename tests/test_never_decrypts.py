@@ -27,11 +27,49 @@ FORBIDDEN = (
     "nacl.public",
     "nacl.bindings",
     "nacl.pwhash",
+    # pyca/cryptography: the whole package (hazmat AEADs, Fernet), and its AEAD classes by
+    # name, for an import under another name.
+    "cryptography",
+    "Fernet",
+    "AESGCM",
+    "AESCCM",
+    "AESOCB3",
+    "AESSIV",
+    "ChaCha20Poly1305",
+    "XChaCha",
 )
+# A module whose name is built at run time cannot be checked: refused as such.
+DYNAMIC_IMPORT = "<import of a computed name>"
+IMPORTERS = ("import_module", "__import__")
+
+
+def _importers(tree: ast.AST) -> set[str]:
+    """``import_module`` and ``__import__``, and the names they are imported as."""
+    names = set(IMPORTERS)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            names.update(a.asname or a.name for a in node.names if a.name == "import_module")
+    return names
+
+
+def _is_dynamic_import(node: ast.Call, importers: set[str]) -> bool:
+    func = node.func
+    name = (
+        func.attr
+        if isinstance(func, ast.Attribute)
+        else func.id
+        if isinstance(func, ast.Name)
+        else ""
+    )
+    if name not in importers:
+        return False
+    first = node.args[0] if node.args else None
+    return not (isinstance(first, ast.Constant) and isinstance(first.value, str))
 
 
 def names_in(path: Path) -> set[str]:
     tree = ast.parse(path.read_text("utf-8"), filename=str(path))
+    importers = _importers(tree)
     found: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -45,6 +83,8 @@ def names_in(path: Path) -> set[str]:
         elif isinstance(node, ast.Attribute):
             found.add(node.attr)
         elif isinstance(node, ast.Call):
+            if _is_dynamic_import(node, importers):
+                found.add(DYNAMIC_IMPORT)
             # getattr(nacl.bindings, "crypto_...") and importlib.import_module("nacl...."):
             # the strings given to a call (docstrings and messages are not read).
             found.update(
@@ -58,7 +98,11 @@ def names_in(path: Path) -> set[str]:
 
 
 def offending(path: Path) -> list[str]:
-    return sorted(name for name in names_in(path) if any(word in name for word in FORBIDDEN))
+    return sorted(
+        name
+        for name in names_in(path)
+        if name == DYNAMIC_IMPORT or any(word in name for word in FORBIDDEN)
+    )
 
 
 def test_the_relay_code_reaches_no_decryption_function() -> None:
@@ -82,3 +126,34 @@ def test_the_check_finds_a_decryption(tmp_path: Path) -> None:
     assert "SecretBox" in found
     assert "crypto_aead_xchacha20poly1305_ietf_decrypt" in found
     assert "crypto_secretstream_xchacha20poly1305_pull" in found
+
+
+def test_the_check_finds_cryptography_and_its_aeads(tmp_path: Path) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "from cryptography.fernet import Fernet\n"
+        "from cryptography.hazmat.primitives.ciphers.aead import AESGCM as G\n"
+        "import cryptography.hazmat.primitives.ciphers.aead as aead\n"
+        "aead.ChaCha20Poly1305(b'k' * 32).decrypt(b'', b'', None)\n",
+        "utf-8",
+    )
+    found = offending(sample)
+    assert "cryptography.fernet" in found
+    assert "Fernet" in found
+    assert "AESGCM" in found
+    assert "cryptography.hazmat.primitives.ciphers.aead" in found
+    assert "ChaCha20Poly1305" in found
+
+
+def test_the_check_refuses_an_import_of_a_computed_name(tmp_path: Path) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "import importlib\nname = 'na' + 'cl.se' + 'cret'\nimportlib.import_module(name)\n",
+        "utf-8",
+    )
+    assert offending(sample) == [DYNAMIC_IMPORT]
+    for line in ("__import__('na' + 'cl')\n", "from importlib import import_module as m\nm(x)\n"):
+        sample.write_text(line, "utf-8")
+        assert DYNAMIC_IMPORT in offending(sample), line
+    sample.write_text("import importlib\nimportlib.import_module('json')\n", "utf-8")
+    assert offending(sample) == []
