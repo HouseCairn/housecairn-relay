@@ -3,6 +3,7 @@
 nonces and hashed tokens. Never a clear text of a family, never a secret key."""
 
 from django.db import models
+from django.utils import timezone
 
 
 class Space(models.Model):
@@ -15,9 +16,93 @@ class Space(models.Model):
     recovery_id = models.CharField(max_length=22, unique=True)
     epoch = models.PositiveIntegerField(default=1)
     log_last = models.PositiveIntegerField(default=0)  # n of the last record
+    # Position of the last accepted batch (section 3.3): grows by one per batch, never reused.
+    pos = models.BigIntegerField(default=0)
+    # Position of the last batch dropped by the retention (0: none): a pull from an ``after``
+    # below it misses batches and answers 410.
+    oldest_pos = models.BigIntegerField(default=0)
 
     def __str__(self) -> str:
         return self.id
+
+
+class Batch(models.Model):
+    """A batch (section 2.3), stored as the bytes it was signed as. Never decrypted."""
+
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="batches")
+    pos = models.BigIntegerField()
+    device = models.CharField(max_length=22)
+    seq = models.BigIntegerField()
+    data = models.BinaryField()
+    size = models.BigIntegerField()
+    digest = models.CharField(max_length=64)  # SHA-256 of ``data``: the same upload twice
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["space", "pos"], name="relay_batch_space_pos"),
+            models.UniqueConstraint(
+                fields=["space", "device", "seq"], name="relay_batch_device_seq"
+            ),
+        ]
+        ordering = ["pos"]
+
+    def __str__(self) -> str:
+        return f"{self.space_id}@{self.pos}"
+
+
+class Snapshot(models.Model):
+    """A snapshot (section 2.4), in a file named by the relay. Never decrypted."""
+
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="snapshots")
+    covers = models.BigIntegerField()
+    device = models.CharField(max_length=22)
+    file = models.CharField(max_length=32, unique=True)  # random hexadecimal name
+    size = models.BigIntegerField()
+    digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+    def __str__(self) -> str:
+        return f"{self.space_id}:{self.covers}"
+
+
+class Blob(models.Model):
+    """A file of section 2.9, encrypted by the phone, in a file named by the relay."""
+
+    space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="blobs")
+    # The 16 bytes of the id, so that the list is in the order of the bytes on every database.
+    blob_id = models.BinaryField(max_length=16)
+    file = models.CharField(max_length=32, unique=True)
+    size = models.BigIntegerField()
+    digest = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["space", "blob_id"], name="relay_blob_space_id"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.space_id}:{bytes(self.blob_id).hex()}"
+
+
+class Hits(models.Model):
+    """Requests counted in one window of an hour, for one device or one address."""
+
+    key = models.CharField(max_length=80)
+    window = models.DateTimeField()
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["key", "window"], name="relay_hits_key_window"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.key}@{self.window:%Y-%m-%dT%H}"
 
 
 class Record(models.Model):

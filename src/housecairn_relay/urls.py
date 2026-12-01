@@ -3,7 +3,7 @@
 
 from django.urls import path
 
-from . import views
+from . import data, views
 
 urlpatterns = [
     path("info", views.InfoView.as_view()),
@@ -14,5 +14,9 @@ urlpatterns = [
     path("spaces/<str:s>/head", views.HeadView.as_view()),
     path("spaces/<str:s>/log", views.LogView.as_view()),
     path("spaces/<str:s>/keys", views.KeysView.as_view()),
+    path("spaces/<str:s>/batches", data.BatchesView.as_view()),
+    path("spaces/<str:s>/snapshot", data.SnapshotView.as_view()),
+    path("spaces/<str:s>/blobs", data.BlobsView.as_view()),
+    path("spaces/<str:s>/blobs/<str:blob>", data.BlobView.as_view()),
     path("recovery/<str:device_id>", views.RecoveryView.as_view()),
 ]

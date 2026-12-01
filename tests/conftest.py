@@ -137,3 +137,61 @@ def login(client: APIClient, phone: Phone, space: bytes = SPACE) -> APIClient:
 @pytest.fixture
 def client() -> APIClient:
     return APIClient()
+
+
+@pytest.fixture(autouse=True)
+def files_dir(settings: Any, tmp_path: Path) -> Path:
+    """Every test stores its snapshot and blob files in a directory of its own."""
+    folder = tmp_path / "files"
+    settings.RELAY_FILES_DIR = folder
+    return folder
+
+
+DATA_VECTORS = json.loads(
+    (Path(__file__).parent / "fixtures" / "protocol_vectors_data.json").read_text("utf-8")
+)
+
+
+def with_member(client: APIClient) -> APIClient:
+    """Creates the space of the vectors, adds the member device (``LOG[1]``) and returns a
+    client with the member's token."""
+    assert create_space(client).status_code == 201
+    admin = login(client, ADMIN)
+    assert admin.post(f"/v1/spaces/{b64(SPACE)}/log", LOG[1], format="json").status_code == 201
+    return login(client, MEMBER)
+
+
+def _signed_bytes(magic: bytes, header: dict[str, Any], body: bytes, by: Phone) -> bytes:
+    head = json.dumps(header, separators=(",", ":")).encode()
+    signed = magic + struct.pack(">H", len(head)) + head + body
+    return signed + by.sign.sign(signed).signature
+
+
+def make_batch(
+    seq: int,
+    *,
+    by: Phone | None = None,
+    space: bytes = SPACE,
+    epoch: int = 1,
+    padded: int = 1024,
+    header: dict[str, Any] | None = None,
+) -> bytes:
+    """A batch of section 2.3 with random bytes in place of the ciphertext: the relay never
+    opens it, it reads the header and checks the signature. ``header`` replaces fields."""
+    by = by or MEMBER
+    fields = {"v": 1, "space": b64(space), "epoch": epoch, "device": b64(by.id), "seq": seq}
+    fields |= {"sv": 1, **(header or {})}
+    header = fields
+    return _signed_bytes(b"HCB1", header, secrets.token_bytes(24 + padded + 16), by)
+
+
+def make_snapshot(covers: int, *, by: Phone | None = None, size: int = 100) -> bytes:
+    by = by or MEMBER
+    header = {"v": 1, "space": b64(SPACE), "epoch": 1, "device": b64(by.id), "covers": covers}
+    header |= {"vv": {}, "sv": 1}
+    return _signed_bytes(b"HCS1", header, secrets.token_bytes(24 + size + 17), by)
+
+
+def make_blob(chunks: int = 1) -> bytes:
+    """A blob of section 2.9 of ``chunks`` chunks, random bytes after the magic."""
+    return b"HCF1" + secrets.token_bytes(24 + chunks * (65536 + 17))

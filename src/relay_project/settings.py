@@ -7,6 +7,16 @@
 - ``DEBUG``: ``false`` by default.
 - ``SECRET_KEY``: optional. The relay signs nothing with it (no session, no cookie, no form):
   without one, each process draws its own.
+- ``RELAY_FILES_DIR``: the directory of the snapshot and blob files (``data/files`` by
+  default). The relay names every file itself, with random names.
+- Limits, announced by ``GET /v1/info`` (defaults of ADR 0005 of the mobile repository):
+  ``RELAY_SPACE_BYTES`` (2 GiB), ``RELAY_BATCH_BYTES`` (256 KiB after padding),
+  ``RELAY_SNAPSHOT_BYTES`` (50 MiB), ``RELAY_FILE_BYTES`` (20 MiB of file),
+  ``RELAY_DEVICES_PER_SPACE`` (12), ``RELAY_REQUESTS_PER_HOUR`` (600 per device),
+  ``RELAY_ANONYMOUS_REQUESTS_PER_HOUR`` (120 per address, on the routes without a token),
+  ``RELAY_ENVELOPES_PER_DEVICE_EPOCH`` (16).
+- ``RELAY_PROXIES``: the number of reverse proxies in front of the relay, so that the address
+  of a client is read from ``X-Forwarded-For`` (0 by default: the address of the connection).
 """
 
 import secrets
@@ -40,6 +50,22 @@ APPEND_SLASH = False
 DATABASES = {
     "default": env.db("DATABASE_URL", default=f"sqlite:///{BASE_DIR / 'data' / 'relay.sqlite3'}"),
 }
+if DATABASES["default"]["ENGINE"] == "django.db.backends.sqlite3":
+    # A write transaction takes the database lock when it starts, so that two requests do not
+    # both read the last position of a space and fail on writing it.
+    DATABASES["default"].setdefault("OPTIONS", {}).update(
+        {"transaction_mode": "IMMEDIATE", "timeout": 20}
+    )
+
+RELAY_FILES_DIR = Path(env.str("RELAY_FILES_DIR", default=str(BASE_DIR / "data" / "files")))
+RELAY_SPACE_BYTES = env.int("RELAY_SPACE_BYTES", default=2 * 1024**3)
+RELAY_BATCH_BYTES = env.int("RELAY_BATCH_BYTES", default=256 * 1024)
+RELAY_SNAPSHOT_BYTES = env.int("RELAY_SNAPSHOT_BYTES", default=50 * 1024**2)
+RELAY_FILE_BYTES = env.int("RELAY_FILE_BYTES", default=20 * 1024**2)
+RELAY_DEVICES_PER_SPACE = env.int("RELAY_DEVICES_PER_SPACE", default=12)
+RELAY_REQUESTS_PER_HOUR = env.int("RELAY_REQUESTS_PER_HOUR", default=600)
+RELAY_ANONYMOUS_REQUESTS_PER_HOUR = env.int("RELAY_ANONYMOUS_REQUESTS_PER_HOUR", default=120)
+RELAY_ENVELOPES_PER_DEVICE_EPOCH = env.int("RELAY_ENVELOPES_PER_DEVICE_EPOCH", default=16)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 USE_TZ = True
@@ -57,6 +83,8 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "housecairn_relay.errors.exception_handler",
     "UNAUTHENTICATED_USER": None,
     "UNAUTHENTICATED_TOKEN": None,
+    # Read by DRF's get_ident() for the address of a client (throttling.py).
+    "NUM_PROXIES": env.int("RELAY_PROXIES", default=0),
 }
 
 SECURE_CONTENT_TYPE_NOSNIFF = True

@@ -38,7 +38,21 @@ def test_info_and_the_protocol_header(client: APIClient) -> None:
     assert body["protocols"] == [1]
     assert body["entitlement_required"] is False
     assert body["push"] == {"apns": False, "fcm": False}
-    assert set(body["limits"]) == {"record_bytes", "envelopes_per_request"}
+    assert body["limits"] == {
+        "record_bytes": 8192,
+        "envelopes_per_request": 64,
+        "space_bytes": 2 * 1024**3,
+        "batch_bytes": 256 * 1024,
+        "snapshot_bytes": 50 * 1024**2,
+        "file_bytes": 20 * 1024**2,
+        "blob_bytes": 4 + 24 + 321 * (65536 + 17),
+        "devices_per_space": 12,
+        "requests_per_hour": 600,
+        "anonymous_requests_per_hour": 120,
+        "envelopes_per_device_epoch": 16,
+        "batches_per_page": 1000,
+        "blobs_per_page": 1000,
+    }
 
 
 def test_errors_have_the_format_of_section_3_6_and_the_header(client: APIClient) -> None:
@@ -181,7 +195,7 @@ def test_a_token_of_one_space_opens_no_other(client: APIClient) -> None:
     assert admin.get(f"/v1/spaces/{b64(OTHER_SPACE)}/log").status_code == 403
 
 
-def test_head_gives_the_log_and_zero_for_the_data_not_served_yet(client: APIClient) -> None:
+def test_head_of_a_new_space(client: APIClient) -> None:
     create_space(client)
     admin = login(client, ADMIN)
     assert admin.get(f"/v1/spaces/{S}/head").json() == {
@@ -190,7 +204,7 @@ def test_head_gives_the_log_and_zero_for_the_data_not_served_yet(client: APIClie
         "epoch": 1,
         "snapshot_covers": 0,
         "oldest_pos": 0,
-        "usage": {"bytes": 0, "limit": 0},
+        "usage": {"bytes": 0, "limit": 2 * 1024**3},
         "entitlement": {},
     }
 

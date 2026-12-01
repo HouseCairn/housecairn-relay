@@ -11,6 +11,7 @@ import struct
 from typing import Any
 
 from django.db import IntegrityError, transaction
+from django.db.models import Sum
 from django.utils import timezone
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
@@ -19,7 +20,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import membership
+from . import limits, membership, storage
 from .auth import (
     CHALLENGE_LIFETIME,
     TOKEN_LIFETIME,
@@ -30,7 +31,8 @@ from .auth import (
 )
 from .errors import error
 from .membership import RECORD_BYTES, Forbidden, is_epoch
-from .models import Challenge, Envelope, Record, Space, Token
+from .models import Blob, Challenge, Envelope, Record, Snapshot, Space, Token
+from .throttling import AddressThrottle, DeviceThrottle
 from .wire import Rejected, TooLarge, b64, unb64
 
 # Limits this relay applies, announced by GET /v1/info (section 3.6).
@@ -46,11 +48,14 @@ _INDEX = re.compile(r"[0-9]{1,18}")
 # nonce, device not in the space, bad signature): the answer tells nothing of the space.
 AUTH_FAILED = "Authentication failed."
 RECOVERY_IN_USE = "This recovery key is the one of another space."
+# Nonces a device may hold at once: a new challenge removes the oldest beyond it.
+CHALLENGES_PER_DEVICE = 4
 
 
 class PublicView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [AddressThrottle]
 
 
 def _body(request: Request) -> dict[str, Any]:
@@ -124,6 +129,7 @@ def _store_envelopes(space: Space, state: membership.State, items: object) -> in
             "digest", flat=True
         )
     )
+    _check_envelope_cap(space, [env for d, env in unique.items() if d not in known])
     new = [
         Envelope(
             space=space,
@@ -142,6 +148,20 @@ def _store_envelopes(space: Space, state: membership.State, items: object) -> in
     return len(new)
 
 
+def _check_envelope_cap(space: Space, new: list[dict[str, Any]]) -> None:
+    """At most ``RELAY_ENVELOPES_PER_DEVICE_EPOCH`` envelopes per device and per epoch (a
+    rotation stopped and run again seals new bytes each time)."""
+    cap = limits.envelopes_per_device_epoch()
+    adding: dict[tuple[str, int], int] = {}
+    for env in new:
+        slot = (b64(env["device"]), env["epoch"])
+        adding[slot] = adding.get(slot, 0) + 1
+    for (device, epoch), count in adding.items():
+        stored = Envelope.objects.filter(space=space, device=device, epoch=epoch).count()
+        if stored + count > cap:
+            raise TooLarge("envelopes of a device for an epoch", cap, unit="envelopes")
+
+
 def _refusal(exc: Rejected) -> Response:
     if isinstance(exc, TooLarge):
         return error(413, str(exc), limit=exc.limit)
@@ -151,6 +171,8 @@ def _refusal(exc: Rejected) -> Response:
 
 
 class InfoView(PublicView):
+    throttle_classes = []
+
     def get(self, request: Request) -> Response:
         return Response(
             {
@@ -158,7 +180,7 @@ class InfoView(PublicView):
                 "features": [],
                 "entitlement_required": False,
                 "push": {"apns": False, "fcm": False},
-                "limits": LIMITS,
+                "limits": {**LIMITS, **limits.announced()},
             }
         )
 
@@ -205,7 +227,13 @@ class ChallengeView(PublicView):
         Challenge.objects.filter(expires__lte=now).delete()
         nonce = secrets.token_bytes(32)
         expires = now + CHALLENGE_LIFETIME
-        Challenge.objects.create(space=space, device=b64(device), nonce=nonce, expires=expires)
+        with transaction.atomic():
+            Challenge.objects.create(space=space, device=b64(device), nonce=nonce, expires=expires)
+            # A device holds a few nonces at most: the oldest beyond them go.
+            stale = Challenge.objects.filter(space=space, device=b64(device)).order_by("-id")[
+                CHALLENGES_PER_DEVICE:
+            ]
+            Challenge.objects.filter(id__in=list(stale.values_list("id", flat=True))).delete()
         return Response({"nonce": b64(nonce), "expires": int(expires.timestamp())})
 
 
@@ -249,6 +277,14 @@ class TokenView(PublicView):
         return Response({"token": token, "expires_in": int(TOKEN_LIFETIME.total_seconds())})
 
 
+def usage(space: Space) -> int:
+    """Bytes stored for ``space``: its batches, snapshots and blobs (section 3.3)."""
+    total = 0
+    for model in (space.batches, space.snapshots, space.blobs):
+        total += model.aggregate(total=Sum("size"))["total"] or 0
+    return total
+
+
 def caller(request: Request) -> DeviceUser | None:
     """The device of the token, if any."""
     user: object = request.user
@@ -257,6 +293,8 @@ def caller(request: Request) -> DeviceUser | None:
 
 class SpaceScopedView(APIView):
     """A route of one space: the token must be one of that space."""
+
+    throttle_classes = [DeviceThrottle]
 
     def space(self, request: Request, s: str) -> Space | None:
         user = caller(request)
@@ -270,16 +308,16 @@ class HeadView(SpaceScopedView):
         space = self.space(request, s)
         if space is None:
             return error(403, "The token is not one of this space.")
-        # Batches, snapshots, quotas and entitlements are not served yet: their fields are
-        # zero, and empty.
+        latest = space.snapshots.order_by("-created_at", "-id").first()
+        # Entitlements are not served yet: empty.
         return Response(
             {
-                "pos": 0,
+                "pos": space.pos,
                 "log": space.log_last,
                 "epoch": space.epoch,
-                "snapshot_covers": 0,
-                "oldest_pos": 0,
-                "usage": {"bytes": 0, "limit": 0},
+                "snapshot_covers": latest.covers if latest else 0,
+                "oldest_pos": space.oldest_pos,
+                "usage": {"bytes": usage(space), "limit": limits.space_bytes()},
                 "entitlement": {},
             }
         )
@@ -318,6 +356,12 @@ class LogView(SpaceScopedView):
                 state = stored_state(locked)
                 previous_recovery = state.recovery
                 membership.apply(state, record)
+                if record.type == "add":
+                    active = sum(1 for d in state.devices.values() if not d.removed)
+                    if active > limits.devices_per_space():
+                        raise TooLarge(
+                            "devices of the space", limits.devices_per_space(), unit="devices"
+                        )
                 if state.recovery is None:  # pragma: no cover -- set by the genesis
                     raise Rejected("log without a recovery key")
                 recovery_id = b64(state.recovery.id)
@@ -391,8 +435,14 @@ class SpaceView(SpaceScopedView):
         if device is None or not state.is_admin(unb64(device.device, length=16)):
             return error(403, "Only an admin may delete the space.")
         with transaction.atomic():
-            # Records, envelopes, nonces and tokens go with it (on_delete=CASCADE).
+            files = [
+                *Snapshot.objects.filter(space=space).values_list("file", flat=True),
+                *Blob.objects.filter(space=space).values_list("file", flat=True),
+            ]
+            # Records, envelopes, batches, snapshots, blobs, nonces and tokens go with it
+            # (on_delete=CASCADE); the files once the deletion is committed.
             space.delete()
+            transaction.on_commit(lambda: storage.remove(files))
         return Response(status=204)
 
 

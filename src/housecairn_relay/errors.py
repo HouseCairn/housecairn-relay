@@ -29,10 +29,14 @@ CODES = {
 BODY_TOO_LARGE = "The body is over the size this relay takes."
 
 
-def error(status_code: int, detail: str, *, limit: int | None = None) -> Response:
+def error(
+    status_code: int, detail: str, *, limit: int | None = None, retry_after: int | None = None
+) -> Response:
     body: dict[str, Any] = {"error": CODES.get(status_code, "server_error"), "detail": detail}
     if limit is not None:
         body["limit"] = limit
+    if retry_after is not None:
+        body["retry_after"] = retry_after
     return Response(body, status=status_code)
 
 
@@ -57,6 +61,14 @@ def exception_handler(exc: Exception, context: dict[str, Any]) -> Response | Non
     else:  # Http404, the only other exception DRF answers
         detail = "Not found."
     response.data = {"error": CODES.get(response.status_code, "server_error"), "detail": detail}
+    if isinstance(exc, exceptions.Throttled):
+        # DRF sets Retry-After from the throttle's wait(); the body carries it too, with the
+        # limit the request went over.
+        wait = getattr(exc, "wait", None)
+        response.data["retry_after"] = int(wait) if isinstance(wait, int | float) and wait else 1
+        limit = getattr(exc, "limit", None)
+        if isinstance(limit, int):
+            response.data["limit"] = limit
     return response
 
 
