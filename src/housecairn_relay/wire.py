@@ -16,8 +16,8 @@ class Rejected(Exception):  # noqa: N818 -- a refusal, read as such by the views
 class TooLarge(Rejected):
     """A value of a request is over a limit of ``GET /v1/info`` (section 3.6: 413)."""
 
-    def __init__(self, what: str, limit: int) -> None:
-        super().__init__(f"{what} is over {limit} bytes")
+    def __init__(self, what: str, limit: int, unit: str = "bytes") -> None:
+        super().__init__(f"{what} is over {limit} {unit}")
         self.limit = limit
 
 
