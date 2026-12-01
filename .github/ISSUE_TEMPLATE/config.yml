@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://docs.housecairn.app/
+    about: Read the documentation first. Most answers are there.
+  - name: Report a security problem
+    url: https://github.com/HouseCairn/housecairn-relay/blob/main/SECURITY.md
+    about: Report it privately, as the security policy explains. Please do not open a public issue.

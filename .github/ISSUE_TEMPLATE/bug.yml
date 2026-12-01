@@ -1,0 +1,51 @@
+name: Something does not work
+description: Tell us what went wrong with the Housecairn relay.
+labels:
+  - bug
+assignees:
+  - Robvred
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling us. Short answers are fine.
+        For a security problem, do not use this form: see the security policy and report it privately.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Tell us what you did, the request (method and path) and the answer you got.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      description: The steps, one per line.
+  - type: input
+    id: version
+    attributes:
+      label: "Relay version or commit"
+      description: "The version or commit you run. Write \"not sure\" if you do not know."
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: "Database"
+      options:
+        - "SQLite"
+        - "PostgreSQL"
+        - "Not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: "Error message (optional)"
+      description: "Copy the error here. Remove tokens, addresses and names before you paste."
+      render: text

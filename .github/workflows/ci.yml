@@ -1,0 +1,84 @@
+# Lint, types and tests of the relay, on SQLite and on PostgreSQL, as in the web
+# repository (HouseCairn/housecairn, its docs/adr/0014), on every pull request and
+# merge queue entry. The job name is the status check required on `main`: rename it only
+# together with the ruleset.
+name: CI
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A merge queue entry has no pull request number: its own branch is its group.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_LOCKED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  checks:
+    name: Lint, types and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Pinned by digest, the image of the web repository's CI; update tag and digest
+        # together.
+        image: postgres:18.6-alpine3.24@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+        env:
+          POSTGRES_USER: relay
+          POSTGRES_PASSWORD: relay-ci-only
+          POSTGRES_DB: relay
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U relay -d relay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.7"
+          python-version: "3.13"
+          enable-cache: true
+      - name: Install locked dependencies with the PostgreSQL driver (uv sync --locked)
+        run: uv sync --locked --extra postgres
+      - name: Lint (ruff check)
+        run: uv run ruff check --output-format=github .
+      - name: Formatting (ruff format --check)
+        run: uv run ruff format --check .
+      - name: Types (mypy)
+        run: uv run mypy src tests
+      - name: Migrations are up to date (makemigrations --check)
+        run: |
+          mkdir -p data
+          uv run python manage.py makemigrations --check --dry-run
+      - name: Tests on SQLite, with coverage
+        run: uv run pytest --cov=housecairn_relay --cov-fail-under=85
+      - name: Tests on PostgreSQL
+        env:
+          # Throwaway database of this job only, reachable from the runner alone.
+          DATABASE_URL: postgres://relay:relay-ci-only@localhost:5432/relay
+        run: |
+          uv run python -c 'import django, os
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "relay_project.settings")
+          import sys; sys.path.insert(0, "src")
+          from django.conf import settings
+          engine = settings.DATABASES["default"]["ENGINE"]
+          print(engine)
+          raise SystemExit(engine != "django.db.backends.postgresql")'
+          uv run pytest
+      - name: CLA script tests (node --test)
+        run: node --test .github/scripts/cla.test.js
