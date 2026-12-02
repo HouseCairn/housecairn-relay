@@ -1091,6 +1091,12 @@ def test_fifty_names_for_one_address_are_held_to_the_limit_of_the_address(
     assert len(server.seen) == 5
     assert {str(r.url).split("/")[2] for r in server.seen} == {PUBLIC}
     assert caplog.text.count("are over the limit of the address") == 45
+    assert caplog.text.count("UnifiedPush wake-ups to w") == 45
+    assert "SendFailed" not in caplog.text
+    assert "unifiedpush (" not in caplog.text
+    assert "UnifiedPush wake-ups to w49.example.net are over the limit of the address." in (
+        caplog.text
+    )
     assert SECRET not in caplog.text
     # Another address has its own count, and the window slides.
     dns.table["other.example.net"] = ["9.9.9.10"]

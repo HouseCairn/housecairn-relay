@@ -359,10 +359,11 @@ class UnifiedPush:
             raise SendFailed("too many wake-ups to this address at once")
         try:
             if not _address_allowed(address.compressed, timezone.now()):
+                # One line, like the limit per host: the host alone, and no failure line after.
                 logger.warning(
-                    "UnifiedPush wake-ups to %s are over the limit of the address.", target.where
+                    "UnifiedPush wake-ups to %s are over the limit of the address.", endpoint.host
                 )
-                raise SendFailed("the address is over its hourly limit")
+                return
             with self._client.stream(
                 "POST",
                 endpoint.url_at(address),

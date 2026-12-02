@@ -213,10 +213,12 @@ to reach the Internet on port 443. It reaches only public addresses on that port
 address of your network, whatever endpoint a phone gives (see
 [UnifiedPush wake-ups](unifiedpush.md)). Its log names the host of a push server, never the
 endpoint, which is a secret. It sends at most `RELAY_UNIFIEDPUSH_WAKES_PER_HOST` wake-ups an
-hour to one host: if many families use one public distributor through your relay and the log
-the log shows `are over the limit of the host`, raise it. The same number applies to one
-resolved address (`RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS`, log: `are over the limit of the
-address`): a phone cannot go around the limit per host with names that all lead to one address.
+hour to one host: if many families use one public distributor through your relay and the
+log shows `are over the limit of the host`, raise it. A separate setting,
+`RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS` (also 1200 by default, log: `are over the limit of the
+address`), applies to one resolved address: a phone cannot go around the limit per host with
+names that all lead to one address. A device refused by either limit is not woken again before
+`RELAY_WAKE_INTERVAL` has passed.
 
 ## Update
 
