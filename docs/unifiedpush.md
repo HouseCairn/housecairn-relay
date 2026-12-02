@@ -138,9 +138,19 @@ other families.
   `UnifiedPush wake-ups to <host> are over the limit of the host.`), the target is kept and
   the device is woken by a later batch. A relay that serves many families through one public
   distributor may raise it.
-- Both counts are kept in the database, shared by every process of the relay, as SHA-256
-  digests (neither the host nor the device in clear), and removed by `prune_relay` once out
-  of their window. Two processes counting at the same instant on PostgreSQL may each send
+- **A limit per resolved address**: at most `RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS` wake-ups
+  (1200) to one IP address within the same window. It is counted on the address the exchange
+  connects to (the one the relay vetted and the transport checks on the socket), not on the
+  name: a wildcard record gives a phone as many distinct names as it wishes, all leading to
+  one address, and the limit per host alone would not hold. Beyond it, the wake-up is not
+  sent (`UnifiedPush wake-ups to <host> are over the limit of the address.`), the target is
+  kept. The count is taken when the wake-up is about to be sent, so a wake-up the relay
+  dropped before (host busy, name refused) is not counted. What is not guaranteed: a
+  distributor reachable through several addresses (round-robin DNS) is limited per address
+  that answered, not as a whole; the limit per host still bounds it by name.
+- The counts are kept in the database, shared by every process of the relay, as SHA-256
+  digests (neither the host, the address nor the device in clear), and removed by
+  `prune_relay` once out of their window. Two processes counting at the same instant on PostgreSQL may each send
   one over the limit; SQLite serialises them.
 - **Threads of their own.** APNs, FCM and the gateway are woken by two threads of each
   process; UnifiedPush endpoints by `RELAY_UNIFIEDPUSH_THREADS` (8) others, one wake-up per
@@ -158,7 +168,7 @@ other families.
 `tests/test_unifiedpush.py` measures these: four endpoints that never answer, then an APNs
 wake-up, which leaves at once; four names whose lookup hangs, then an endpoint that is
 woken at once; a new endpoint, a removal or an FCM detour before each batch, still one
-wake-up per interval; the sliding window per host.
+wake-up per interval; the sliding windows per host and per address (fifty names, one address).
 
 ## The relay never decrypts
 

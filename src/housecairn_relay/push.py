@@ -25,7 +25,9 @@ an endpoint that never answers delays neither APNs and FCM nor the other hosts. 
 woken through UnifiedPush once per ``RELAY_WAKE_INTERVAL`` whatever target it registers or
 removes in between, and a host receives at most ``RELAY_UNIFIEDPUSH_WAKES_PER_HOST`` wake-ups
 within ``RELAY_UNIFIEDPUSH_HOST_WINDOW`` (sliding windows kept in the database, shared by
-every process): the relay cannot be made to flood a host of a phone's choosing.
+every process), and an address at most ``RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS`` within the
+same window, whatever names lead to it: the relay cannot be made to flood a host or an
+address of a phone's choosing.
 
 A push token or endpoint is never written to a log nor given back in an answer; failures
 are logged with the platform (and the endpoint's host) and the kind of error only.
@@ -351,10 +353,16 @@ class UnifiedPush:
             raise SendFailed("the endpoint's name did not resolve") from None
         body = webpush.encrypt(unb64(target.p256dh), unb64(target.auth))
         extensions = {} if address.compressed == endpoint.host else {"sni_hostname": endpoint.host}
-        # Many names may lead to one address: at most a few wake-ups to it at once.
+        # Many names may lead to one address: at most a few wake-ups to it at once, and a
+        # number an hour, counted on the address the exchange connects to.
         if not _addresses.take(address.compressed):
             raise SendFailed("too many wake-ups to this address at once")
         try:
+            if not _address_allowed(address.compressed, timezone.now()):
+                logger.warning(
+                    "UnifiedPush wake-ups to %s are over the limit of the address.", target.where
+                )
+                raise SendFailed("the address is over its hourly limit")
             with self._client.stream(
                 "POST",
                 endpoint.url_at(address),
@@ -559,6 +567,20 @@ def _unifiedpush_allowed(host: str, space_id: str, device: str, now: datetime) -
         logger.warning("UnifiedPush wake-ups to %s are over the limit of the host.", host)
         return False
     WakeSent.objects.bulk_create([WakeSent(key=of_host, at=now), WakeSent(key=of_device, at=now)])
+    return True
+
+
+def _address_allowed(address: str, now: datetime) -> bool:
+    """The sliding window of the address a wake-up connects to, shared by every process:
+    ``RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS`` per ``RELAY_UNIFIEDPUSH_HOST_WINDOW``. Many names
+    (a wildcard record) lead to one address: the count is of the address, not of the name.
+    Counted when allowed."""
+    of_address = _key("address", address)
+    window = timedelta(seconds=limits.unifiedpush_host_window())
+    WakeSent.objects.filter(key=of_address, at__lte=now - window).delete()
+    if WakeSent.objects.filter(key=of_address).count() >= limits.unifiedpush_wakes_per_address():
+        return False
+    WakeSent.objects.create(key=of_address, at=now)
     return True
 
 

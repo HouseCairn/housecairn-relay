@@ -120,8 +120,17 @@ def unifiedpush_wakes_per_host() -> int:
     return _int("RELAY_UNIFIEDPUSH_WAKES_PER_HOST", 1200)
 
 
+def unifiedpush_wakes_per_address() -> int:
+    """UnifiedPush wake-ups this relay sends to one address within
+    ``unifiedpush_host_window()``, whatever the names that lead to it (a wildcard record
+    gives as many names as a phone wishes). Counted on the address the connection goes to.
+    Same default as the limit per host: one distributor is one address."""
+    return _int("RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS", 1200)
+
+
 def unifiedpush_host_window() -> int:
-    """Seconds of the sliding window of ``unifiedpush_wakes_per_host()``."""
+    """Seconds of the sliding window of ``unifiedpush_wakes_per_host()`` and
+    ``unifiedpush_wakes_per_address()``."""
     return max(_int("RELAY_UNIFIEDPUSH_HOST_WINDOW", 3600), 1)
 
 

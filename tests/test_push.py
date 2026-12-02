@@ -445,8 +445,12 @@ def test_the_batch_answer_does_not_wait_for_the_thread(
 
 
 def test_run_later_runs_the_job_in_a_thread_and_logs_no_message(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A pool of the test's own, closed with wait=True: it returns once every job has
+    # finished, the log line included. (A no-op submitted to the shared pool of two threads
+    # may run on the other thread while the job is still between its event and its log line.)
+    monkeypatch.setattr(push, "_executor", None)
     done = threading.Event()
     names: list[str] = []
 
@@ -458,8 +462,9 @@ def test_run_later_runs_the_job_in_a_thread_and_logs_no_message(
     with caplog.at_level(logging.WARNING):
         push.run_later(job)
         assert done.wait(timeout=10)
-        assert push._executor is not None
-        push._executor.submit(lambda: None).result(timeout=10)
+        pool = push._executor
+        assert pool is not None
+        pool.shutdown(wait=True)
     assert names[0].startswith("relay-push")
     assert "RuntimeError" in caplog.text
     assert APNS_TOKEN not in caplog.text
