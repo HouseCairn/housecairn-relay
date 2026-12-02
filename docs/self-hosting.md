@@ -105,7 +105,8 @@ the settings.
 | `RELAY_VAPID_SUBJECT` | empty | Optional: a `mailto:` or `https://` contact the push servers may use (RFC 8292). |
 | `RELAY_WAKE_INTERVAL` | `1200` | Seconds between two wake-ups of a device. |
 | `RELAY_UNIFIEDPUSH_WAKES_PER_HOST` | `1200` | UnifiedPush wake-ups to one host within the window below, from every space. |
-| `RELAY_UNIFIEDPUSH_HOST_WINDOW` | `3600` | Seconds of that sliding window. |
+| `RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS` | `1200` | UnifiedPush wake-ups to one resolved IP address within the same window, whatever names lead to it. |
+| `RELAY_UNIFIEDPUSH_HOST_WINDOW` | `3600` | Seconds of both sliding windows (per host and per address). |
 | `RELAY_UNIFIEDPUSH_THREADS` | `8` | Threads of each process for UnifiedPush, apart from APNs and FCM. |
 | `RELAY_UNIFIEDPUSH_PER_HOST` | `2` | UnifiedPush wake-ups waiting or in flight per host and per address, in each process. |
 | `RELAY_MODE` | `relay` | `relay`, or `gateway` to run a push gateway. |
@@ -212,8 +213,12 @@ to reach the Internet on port 443. It reaches only public addresses on that port
 address of your network, whatever endpoint a phone gives (see
 [UnifiedPush wake-ups](unifiedpush.md)). Its log names the host of a push server, never the
 endpoint, which is a secret. It sends at most `RELAY_UNIFIEDPUSH_WAKES_PER_HOST` wake-ups an
-hour to one host: if many families use one public distributor through your relay and the log
-shows `are over the limit of the host`, raise it.
+hour to one host: if many families use one public distributor through your relay and the
+log shows `are over the limit of the host`, raise it. A separate setting,
+`RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS` (also 1200 by default, log: `are over the limit of the
+address`), applies to one resolved address: a phone cannot go around the limit per host with
+names that all lead to one address. A device refused by either limit is not woken again before
+`RELAY_WAKE_INTERVAL` has passed.
 
 ## Update
 

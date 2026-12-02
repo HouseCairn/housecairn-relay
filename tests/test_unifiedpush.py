@@ -1071,6 +1071,44 @@ def test_a_host_over_its_limit_is_not_woken(
     assert SECRET not in caplog.text
 
 
+def test_fifty_names_for_one_address_are_held_to_the_limit_of_the_address(
+    settings: Any,
+    server: FakePush,
+    vapid: webpush.Vapid,
+    dns: FakeDns,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A wildcard record: every name is new, so the limit per host never bites; the limit
+    per address does, counted on the address the exchange connects to."""
+    settings.RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS = 5
+    items = []
+    for i in range(50):
+        name = f"w{i}.example.net"
+        dns.table[name] = [PUBLIC]
+        items.append((i, _up(f"https://{name}/{SECRET}")))
+    with caplog.at_level(logging.WARNING):
+        push.deliver(items)
+    assert len(server.seen) == 5
+    assert {str(r.url).split("/")[2] for r in server.seen} == {PUBLIC}
+    assert caplog.text.count("are over the limit of the address") == 45
+    assert caplog.text.count("UnifiedPush wake-ups to w") == 45
+    assert "SendFailed" not in caplog.text
+    assert "unifiedpush (" not in caplog.text
+    assert "UnifiedPush wake-ups to w49.example.net are over the limit of the address." in (
+        caplog.text
+    )
+    assert SECRET not in caplog.text
+    # Another address has its own count, and the window slides.
+    dns.table["other.example.net"] = ["9.9.9.10"]
+    push.deliver([(99, _up(f"https://other.example.net/{SECRET}"))])
+    assert len(server.seen) == 6
+    WakeSent.objects.update(at=timezone.now() - timedelta(hours=1, seconds=1))
+    push.deliver(items[:1])
+    assert len(server.seen) == 7
+    for key in WakeSent.objects.values_list("key", flat=True):
+        assert re.fullmatch(r"[0-9a-f]{64}", key)
+
+
 def test_the_counts_of_wake_ups_are_pruned(settings: Any) -> None:
     from housecairn_relay.retention import prune
 
@@ -1135,6 +1173,9 @@ def _wake_setup(
     settings.RELAY_APNS_TEAM_ID = "TEAMID1234"
     settings.RELAY_APNS_TOPIC = "app.example.housecairn"
     monkeypatch.setattr(push, "transport", httpx.MockTransport(answer))
+    # The count per address lives in the database, which a test's own thread cannot see
+    # (its transaction is not committed): it has its own test, without threads.
+    monkeypatch.setattr(push, "_address_allowed", lambda _address, _now: True)
     monkeypatch.setattr(webpush, "resolver", resolve)
     monkeypatch.setattr(webpush, "wake_resolver", webpush.Resolver(32, "test-dns-wake"))
     push._cache.clear()
