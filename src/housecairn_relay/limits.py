@@ -112,6 +112,30 @@ def wake_interval() -> int:
     return _int("RELAY_WAKE_INTERVAL", 20 * 60)
 
 
+def unifiedpush_wakes_per_host() -> int:
+    """UnifiedPush wake-ups this relay sends to one host of an endpoint within
+    ``unifiedpush_host_window()``, from every space. The endpoint is chosen by a phone: this
+    bounds what the relay sends to any one public host (1200 an hour, one every 3 seconds on
+    average). A relay serving many families on one public distributor may raise it."""
+    return _int("RELAY_UNIFIEDPUSH_WAKES_PER_HOST", 1200)
+
+
+def unifiedpush_host_window() -> int:
+    """Seconds of the sliding window of ``unifiedpush_wakes_per_host()``."""
+    return max(_int("RELAY_UNIFIEDPUSH_HOST_WINDOW", 3600), 1)
+
+
+def unifiedpush_threads() -> int:
+    """Threads of a process that send UnifiedPush wake-ups, apart from APNs and FCM."""
+    return max(_int("RELAY_UNIFIEDPUSH_THREADS", 8), 1)
+
+
+def unifiedpush_per_host() -> int:
+    """UnifiedPush wake-ups of a process waiting or in flight for one host, and in flight
+    to one address: beyond it, a wake-up to that host is dropped rather than queued."""
+    return max(_int("RELAY_UNIFIEDPUSH_PER_HOST", 2), 1)
+
+
 def gateway_wakes_per_relay() -> int:
     """Wake-ups a push gateway takes in an hour from one address of a relay."""
     return _int("RELAY_GATEWAY_WAKES_PER_RELAY", 3600)

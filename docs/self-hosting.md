@@ -100,8 +100,14 @@ the settings.
 | `RELAY_INVITE_BOX_BYTES` | `4096` | Sealed request of a joiner. |
 | `RELAY_APNS_KEY_FILE`, `RELAY_APNS_KEY_ID`, `RELAY_APNS_TEAM_ID`, `RELAY_APNS_TOPIC` | empty | APNs credentials, all four (see [Push](#push-wake-ups)). |
 | `RELAY_FCM_SERVICE_ACCOUNT_FILE` | empty | FCM service account (JSON file). |
-| `RELAY_PUSH_GATEWAY` | empty | An `https://` URL of a push gateway. |
+| `RELAY_PUSH_GATEWAY` | empty | An `https://` URL of a push gateway (APNs and FCM only). |
+| `RELAY_VAPID_KEY_FILE` | empty | The relay's VAPID key (PEM file): turns UnifiedPush on (see [UnifiedPush](#unifiedpush)). |
+| `RELAY_VAPID_SUBJECT` | empty | Optional: a `mailto:` or `https://` contact the push servers may use (RFC 8292). |
 | `RELAY_WAKE_INTERVAL` | `1200` | Seconds between two wake-ups of a device. |
+| `RELAY_UNIFIEDPUSH_WAKES_PER_HOST` | `1200` | UnifiedPush wake-ups to one host within the window below, from every space. |
+| `RELAY_UNIFIEDPUSH_HOST_WINDOW` | `3600` | Seconds of that sliding window. |
+| `RELAY_UNIFIEDPUSH_THREADS` | `8` | Threads of each process for UnifiedPush, apart from APNs and FCM. |
+| `RELAY_UNIFIEDPUSH_PER_HOST` | `2` | UnifiedPush wake-ups waiting or in flight per host and per address, in each process. |
 | `RELAY_MODE` | `relay` | `relay`, or `gateway` to run a push gateway. |
 | `RELAY_GATEWAY_WAKES_PER_RELAY` | `3600` | In gateway mode: wake-ups an hour per relay address. |
 | `RELAY_GATEWAY_WAKES_PER_TOKEN` | `12` | In gateway mode: wake-ups an hour per push token. |
@@ -163,8 +169,51 @@ their variable:
 The same image runs a push gateway with `RELAY_MODE=gateway` and the credentials: it then
 serves only `GET /v1/info` and `POST /v1/wake`, stores nothing, and limits each relay by its
 address (`RELAY_GATEWAY_WAKES_PER_RELAY`) and each push token
-(`RELAY_GATEWAY_WAKES_PER_TOKEN`). Push has been tested against fake servers only, not yet
-against the real APNs and FCM.
+(`RELAY_GATEWAY_WAKES_PER_TOKEN`). A gateway wakes APNs and FCM only. Push has been tested
+against fake servers only, not yet against the real APNs, FCM and UnifiedPush servers.
+
+### UnifiedPush
+
+Android phones with a UnifiedPush distributor (ntfy, NextPush...) can be woken through it
+rather than through Google: the app chooses, and gives the relay the endpoint its distributor
+made. This needs no credentials of the publisher, only a key of the relay itself (VAPID,
+RFC 8292), which signs each wake-up and which the app gives to its distributor. It is off
+until you set one.
+
+1. Make the key, once, and keep it with the other secrets of the relay:
+
+   ```sh
+   docker run --rm ghcr.io/housecairn/housecairn-relay:edge@sha256:<digest> \
+     manage vapid_key > vapid.pem
+   sudo chown 10001:10001 vapid.pem && sudo chmod 400 vapid.pem
+   ```
+
+   The private key goes to `vapid.pem`, which the relay's user `10001` must be able to read;
+   the public key is printed on the terminal (it is also what `GET /v1/info` announces as
+   `vapid`). `manage vapid_key --public <file>` prints the public key of an existing file.
+
+2. Mount it read-only and name it:
+
+   ```sh
+     -v ./vapid.pem:/run/secrets/vapid.pem:ro \
+     -e RELAY_VAPID_KEY_FILE=/run/secrets/vapid.pem \
+     -e RELAY_VAPID_SUBJECT=mailto:admin@example.com \
+   ```
+
+   A key that cannot be read turns UnifiedPush off, with
+   `UnifiedPush is off: the VAPID key file or subject cannot be used.` in the log.
+
+Keep the same key: some push servers tie an endpoint to the key it was made for, so a phone
+registered under an old key is woken again only once the app has registered anew with its
+distributor under the new one.
+
+The relay sends each wake-up itself, to the push server the endpoint names: it must be able
+to reach the Internet on port 443. It reaches only public addresses on that port, never an
+address of your network, whatever endpoint a phone gives (see
+[UnifiedPush wake-ups](unifiedpush.md)). Its log names the host of a push server, never the
+endpoint, which is a secret. It sends at most `RELAY_UNIFIEDPUSH_WAKES_PER_HOST` wake-ups an
+hour to one host: if many families use one public distributor through your relay and the log
+shows `are over the limit of the host`, raise it.
 
 ## Update
 

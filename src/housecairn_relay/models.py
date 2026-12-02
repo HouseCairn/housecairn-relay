@@ -188,9 +188,13 @@ class PushToken(models.Model):
 
     space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="+")
     device = models.CharField(max_length=22)
-    platform = models.CharField(max_length=8)  # "apns" or "fcm"
-    token = models.TextField()
+    platform = models.CharField(max_length=16)  # "apns", "fcm" or "unifiedpush"
+    token = models.TextField()  # for UnifiedPush, the endpoint: a capability URL
     sandbox = models.BooleanField(default=False)
+    # UnifiedPush only: the phone's P-256 public key and authentication secret (RFC 8291),
+    # b64. Public values: they let the relay encrypt for the phone, never decrypt.
+    p256dh = models.CharField(max_length=87, blank=True, default="")
+    auth = models.CharField(max_length=22, blank=True, default="")
     # The last wake-up sent to this device: at most one per ``RELAY_WAKE_INTERVAL``.
     last_wake = models.DateTimeField(null=True, blank=True)
 
@@ -201,6 +205,22 @@ class PushToken(models.Model):
 
     def __str__(self) -> str:
         return f"{self.space_id}:{self.device}:{self.platform}"
+
+
+class WakeSent(models.Model):
+    """One UnifiedPush wake-up taken, for the sliding windows of ``push.py``: per host of
+    an endpoint (``RELAY_UNIFIEDPUSH_WAKES_PER_HOST``) and per device (one per
+    ``RELAY_WAKE_INTERVAL``, whatever target the device registers or removes in between).
+    ``key`` is a SHA-256 of what is counted: neither a host nor a device is kept in clear."""
+
+    key = models.CharField(max_length=64)
+    at = models.DateTimeField()
+
+    class Meta:
+        indexes = [models.Index(fields=["key", "at"], name="relay_wake_sent_key_at")]
+
+    def __str__(self) -> str:
+        return f"{self.key[:8]}@{self.at:%Y-%m-%dT%H:%M:%S}"
 
 
 class Token(models.Model):

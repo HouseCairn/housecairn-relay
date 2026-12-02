@@ -25,8 +25,14 @@
   ``RELAY_APNS_TEAM_ID`` and ``RELAY_APNS_TOPIC`` (the bundle id of the app), all four for
   APNs; ``RELAY_FCM_SERVICE_ACCOUNT_FILE`` (the JSON of a service account) for FCM;
   ``RELAY_PUSH_GATEWAY`` (an ``https://`` URL) to forward the wake-ups of a platform without
-  credentials to a push gateway. ``RELAY_WAKE_INTERVAL`` (1200 seconds between two
-  wake-ups of a device, announced).
+  credentials to a push gateway. ``RELAY_VAPID_KEY_FILE`` (the relay's own P-256 key in
+  PEM, made by ``manage.py vapid_key``) turns UnifiedPush on, with ``RELAY_VAPID_SUBJECT``
+  (optional: a ``mailto:`` or ``https:`` contact given to the push servers, RFC 8292).
+  ``RELAY_WAKE_INTERVAL`` (1200 seconds between two wake-ups of a device, announced).
+  UnifiedPush endpoints are chosen by phones: ``RELAY_UNIFIEDPUSH_WAKES_PER_HOST`` (1200)
+  wake-ups to one host within ``RELAY_UNIFIEDPUSH_HOST_WINDOW`` (3600 seconds, sliding),
+  sent by ``RELAY_UNIFIEDPUSH_THREADS`` (8) threads of their own, at most
+  ``RELAY_UNIFIEDPUSH_PER_HOST`` (2) at once per host and per address.
 - ``RELAY_MODE``: ``relay`` (default), or ``gateway`` to serve only ``GET /v1/info`` and
   ``POST /v1/wake`` with the push credentials above, limited by
   ``RELAY_GATEWAY_WAKES_PER_RELAY`` (3600 an hour per address) and
@@ -96,7 +102,13 @@ RELAY_APNS_TEAM_ID = env.str("RELAY_APNS_TEAM_ID", default="")
 RELAY_APNS_TOPIC = env.str("RELAY_APNS_TOPIC", default="")
 RELAY_FCM_SERVICE_ACCOUNT_FILE = env.str("RELAY_FCM_SERVICE_ACCOUNT_FILE", default="")
 RELAY_PUSH_GATEWAY = env.str("RELAY_PUSH_GATEWAY", default="")
+RELAY_VAPID_KEY_FILE = env.str("RELAY_VAPID_KEY_FILE", default="")
+RELAY_VAPID_SUBJECT = env.str("RELAY_VAPID_SUBJECT", default="")
 RELAY_WAKE_INTERVAL = env.int("RELAY_WAKE_INTERVAL", default=20 * 60)
+RELAY_UNIFIEDPUSH_WAKES_PER_HOST = env.int("RELAY_UNIFIEDPUSH_WAKES_PER_HOST", default=1200)
+RELAY_UNIFIEDPUSH_HOST_WINDOW = env.int("RELAY_UNIFIEDPUSH_HOST_WINDOW", default=3600)
+RELAY_UNIFIEDPUSH_THREADS = env.int("RELAY_UNIFIEDPUSH_THREADS", default=8)
+RELAY_UNIFIEDPUSH_PER_HOST = env.int("RELAY_UNIFIEDPUSH_PER_HOST", default=2)
 RELAY_GATEWAY_WAKES_PER_RELAY = env.int("RELAY_GATEWAY_WAKES_PER_RELAY", default=3600)
 RELAY_GATEWAY_WAKES_PER_TOKEN = env.int("RELAY_GATEWAY_WAKES_PER_TOKEN", default=12)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -125,8 +137,8 @@ SECURE_REFERRER_POLICY = "no-referrer"
 
 # Errors only, with the method and the path: never a header, a body, a token or a key
 # (tests/test_logs.py). httpx logs every request with its URL at INFO, and an APNs URL
-# holds a push token: httpx and the libraries under it stay at WARNING whatever the root
-# level (tests/test_push.py).
+# holds a push token, a UnifiedPush endpoint is one: httpx and the libraries under it stay
+# at WARNING whatever the root level (tests/test_push.py, tests/test_unifiedpush.py).
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

@@ -241,14 +241,30 @@ def test_a_bad_push_token_at_creation_creates_nothing(client: APIClient) -> None
 def test_info_announces_push_by_configuration(
     client: APIClient, settings: Any, servers: FakeServers, apns: None
 ) -> None:
-    assert client.get("/v1/info").json()["push"] == {"apns": True, "fcm": False}
+    assert client.get("/v1/info").json()["push"] == {
+        "apns": True,
+        "fcm": False,
+        "unifiedpush": False,
+    }
     settings.RELAY_PUSH_GATEWAY = "https://gateway.example.com"
-    assert client.get("/v1/info").json()["push"] == {"apns": True, "fcm": True}
+    assert client.get("/v1/info").json()["push"] == {
+        "apns": True,
+        "fcm": True,
+        "unifiedpush": False,
+    }
     settings.RELAY_APNS_KEY_FILE = ""
     settings.RELAY_PUSH_GATEWAY = "http://gateway.example.com"  # not https: off
-    assert client.get("/v1/info").json()["push"] == {"apns": False, "fcm": False}
+    assert client.get("/v1/info").json()["push"] == {
+        "apns": False,
+        "fcm": False,
+        "unifiedpush": False,
+    }
     settings.RELAY_APNS_KEY_FILE = "/nowhere/key.p8"
-    assert client.get("/v1/info").json()["push"] == {"apns": False, "fcm": False}
+    assert client.get("/v1/info").json()["push"] == {
+        "apns": False,
+        "fcm": False,
+        "unifiedpush": False,
+    }
 
 
 # --- Wake-ups ------------------------------------------------------------------------------
@@ -552,7 +568,7 @@ def test_a_bad_service_account_turns_fcm_off(settings: Any, tmp_path: Path) -> N
         (tmp_path / "bad.json").write_text(content)
         settings.RELAY_FCM_SERVICE_ACCOUNT_FILE = str(tmp_path / "bad.json")
         push._cache.clear()
-        assert push.announced() == {"apns": False, "fcm": False}
+        assert push.announced() == {"apns": False, "fcm": False, "unifiedpush": False}
 
 
 def test_a_relay_without_credentials_forwards_to_the_gateway(
@@ -603,7 +619,7 @@ def test_the_gateway_wakes_and_keeps_nothing(client: APIClient, gateway: FakeSer
 
 def test_the_gateway_info_and_no_relay_route(client: APIClient, gateway: FakeServers) -> None:
     info = client.get("/v1/info").json()
-    assert info["push"] == {"apns": True, "fcm": False}
+    assert info["push"] == {"apns": True, "fcm": False, "unifiedpush": False}
     assert info["features"] == ["wake"]
     assert info["limits"] == {"wakes_per_hour_per_relay": 3600, "wakes_per_hour_per_token": 12}
     assert create_space(client).status_code == 404
@@ -698,7 +714,7 @@ def test_a_gateway_forwards_to_no_gateway(settings: Any, servers: FakeServers) -
     settings.RELAY_MODE = "gateway"
     settings.RELAY_PUSH_GATEWAY = "https://gateway.example.com"
     push._cache.clear()
-    assert push.announced() == {"apns": False, "fcm": False}
+    assert push.announced() == {"apns": False, "fcm": False, "unifiedpush": False}
     assert push.senders() == {}
 
 

@@ -38,6 +38,23 @@ FORBIDDEN = (
     "ChaCha20Poly1305",
     "XChaCha",
 )
+# The one exception: a UnifiedPush wake-up is a Web Push message, whose body the
+# specification requires encrypted for the phone (RFC 8291: an ECDH with the phone's
+# public key, then AES-128-GCM). webpush.py may therefore import cryptography and AESGCM,
+# and nothing else of the list: it never decrypts, the relay holds no key able to, and the
+# test below pins the exact names it imports.
+ENCRYPTS_ONLY = {"housecairn_relay/webpush.py": ("cryptography", "AESGCM")}
+WEBPUSH_IMPORTS = {
+    "cryptography.hazmat.primitives",
+    "cryptography.hazmat.primitives.hashes",
+    "cryptography.hazmat.primitives.serialization",
+    "cryptography.hazmat.primitives.asymmetric",
+    "cryptography.hazmat.primitives.asymmetric.ec",
+    "cryptography.hazmat.primitives.ciphers.aead",
+    "cryptography.hazmat.primitives.ciphers.aead.AESGCM",
+    "cryptography.hazmat.primitives.kdf.hkdf",
+    "cryptography.hazmat.primitives.kdf.hkdf.HKDF",
+}
 # A module whose name is built at run time cannot be checked: refused as such.
 DYNAMIC_IMPORT = "<import of a computed name>"
 IMPORTERS = ("import_module", "__import__")
@@ -97,19 +114,37 @@ def names_in(path: Path) -> set[str]:
     return found
 
 
-def offending(path: Path) -> list[str]:
+def offending(path: Path, allowed: tuple[str, ...] = ()) -> list[str]:
     return sorted(
         name
         for name in names_in(path)
-        if name == DYNAMIC_IMPORT or any(word in name for word in FORBIDDEN)
+        if name == DYNAMIC_IMPORT or any(word in name for word in FORBIDDEN if word not in allowed)
     )
 
 
 def test_the_relay_code_reaches_no_decryption_function() -> None:
     files = sorted(SOURCE.rglob("*.py"))
     assert files, "the source of the relay was not found"
-    found = {str(p.relative_to(SOURCE)): offending(p) for p in files}
+    found = {
+        str(p.relative_to(SOURCE)): offending(
+            p, ENCRYPTS_ONLY.get(p.relative_to(SOURCE).as_posix(), ())
+        )
+        for p in files
+    }
     assert {k: v for k, v in found.items() if v} == {}
+
+
+def test_webpush_imports_only_what_encrypts() -> None:
+    """The exception of webpush.py is the exact list of WEBPUSH_IMPORTS: no other part of
+    cryptography (Fernet, ChaCha20Poly1305, a decryption), and no "decrypt" at all."""
+    path = SOURCE / "housecairn_relay" / "webpush.py"
+    names = names_in(path)
+    imported = {n for n in names if n.startswith("cryptography")}
+    assert imported == WEBPUSH_IMPORTS
+    assert not [n for n in names if "decrypt" in n.lower()]
+    assert offending(path, ENCRYPTS_ONLY["housecairn_relay/webpush.py"]) == []
+    # The exception is for that file only: the same names anywhere else are refused.
+    assert "AESGCM" in offending(path)
 
 
 def test_the_check_finds_a_decryption(tmp_path: Path) -> None:

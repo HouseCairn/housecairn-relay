@@ -263,6 +263,7 @@ name = "housecairn-relay"
 version = "0.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "django" },
     { name = "django-environ" },
     { name = "djangorestframework" },
@@ -290,6 +291,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=50" },
     { name = "django", specifier = ">=5.2.8,<5.3" },
     { name = "django-environ", specifier = ">=0.12" },
     { name = "djangorestframework", specifier = ">=3.16" },

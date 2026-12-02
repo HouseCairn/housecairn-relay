@@ -25,6 +25,10 @@ dependencies = [
   # ES256 and RS256 signatures of their JSON Web Tokens. Used only when push is configured.
   "httpx[http2]>=0.28.1",
   "pyjwt[crypto]>=2.10",
+  # Already brought by pyjwt[crypto]; named because webpush.py imports it directly, to
+  # encrypt a UnifiedPush wake-up for the phone (RFC 8291). Never to decrypt
+  # (tests/test_never_decrypts.py pins what it imports).
+  "cryptography>=50",
   # The application server of the container image, as in the web application
   # (relay_project/entrypoint.py).
   "gunicorn>=23",
