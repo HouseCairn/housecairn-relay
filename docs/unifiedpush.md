@@ -41,9 +41,10 @@ authentication secret (RFC 8291 section 3.2); both are base64url without padding
 section 1). They let the relay encrypt for the phone, never decrypt.
 
 A `PUT` replaces the device's target wholly: an FCM token by an endpoint, an endpoint by
-another (the user changed distributor), or back. When the target changes, the 20-minute
-interval between two wake-ups starts again for it; the same target sent again (the app
-registers at each start) changes nothing. `DELETE /v1/spaces/{s}/push` removes it.
+another (the user changed distributor), or back. A new APNs or FCM token starts the
+20-minute interval between two wake-ups again; **an endpoint never does**, since its host is
+chosen by the phone (see [Limits](#limits-no-flood-and-no-wait)). The same target sent again
+(the app registers at each start) changes nothing. `DELETE /v1/spaces/{s}/push` removes it.
 
 Refused with `400 bad_request`, without repeating the endpoint: an endpoint of the wrong
 form, an endpoint whose name resolves to an address the relay may not reach (below), keys of
@@ -118,6 +119,46 @@ send requests into the network it runs in (SSRF). The relay therefore:
 answer of a name), a name that mixes public and inner addresses, DNS rebinding between
 registration and wake-up, every redirection status, 404 and 410, the logs, the RFC 8291
 vector of appendix A and the VAPID signature checked with the public key the header gives.
+
+## Limits: no flood, and no wait
+
+The host of an endpoint is any public host a phone names: the relay must neither become a
+way to flood it with requests, nor let a host that never answers slow the wake-ups of the
+other families.
+
+- **One wake-up per device and interval, whatever its target.** A device is woken through
+  UnifiedPush once per `RELAY_WAKE_INTERVAL` (1200 seconds). A new endpoint does not start
+  the interval again, and neither does a removal followed by a new registration, nor a
+  detour through an FCM token: the wake-ups sent are counted per device, apart from the
+  device's target.
+- **A limit per host**: at most `RELAY_UNIFIEDPUSH_WAKES_PER_HOST` wake-ups (1200, one every
+  3 seconds on average) to one host within `RELAY_UNIFIEDPUSH_HOST_WINDOW` (3600 seconds),
+  from every space of the relay. The window slides: a wake-up counts for exactly one window
+  after it was sent. Beyond it, the wake-up is not sent (the log says
+  `UnifiedPush wake-ups to <host> are over the limit of the host.`), the target is kept and
+  the device is woken by a later batch. A relay that serves many families through one public
+  distributor may raise it.
+- Both counts are kept in the database, shared by every process of the relay, as SHA-256
+  digests (neither the host nor the device in clear), and removed by `prune_relay` once out
+  of their window. Two processes counting at the same instant on PostgreSQL may each send
+  one over the limit; SQLite serialises them.
+- **Threads of their own.** APNs, FCM and the gateway are woken by two threads of each
+  process; UnifiedPush endpoints by `RELAY_UNIFIEDPUSH_THREADS` (8) others, one wake-up per
+  job, and their names are resolved by a resolver of their own (not the one of the
+  registrations). An endpoint that never answers holds a UnifiedPush thread for 13 seconds
+  at most (3 to resolve, 10 for the exchange), and never delays APNs or FCM.
+- **At most `RELAY_UNIFIEDPUSH_PER_HOST` (2) per host and per address**, waiting or in
+  flight, in each process: a wake-up beyond it is dropped at once (`was dropped: the host is
+  busy` in the log), not queued, so a host that never answers holds two threads, never all.
+  The limit per address covers many names that lead to one address.
+- **A name whose lookup hangs** holds one lookup, which every wake-up of that name waits for
+  (3 seconds at most), never a thread more: the system resolver cannot be interrupted, and
+  names that hang do not make the others fail as unresolved.
+
+`tests/test_unifiedpush.py` measures these: four endpoints that never answer, then an APNs
+wake-up, which leaves at once; four names whose lookup hangs, then an endpoint that is
+woken at once; a new endpoint, a removal or an FCM detour before each batch, still one
+wake-up per interval; the sliding window per host.
 
 ## The relay never decrypts
 

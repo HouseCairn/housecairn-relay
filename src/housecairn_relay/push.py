@@ -18,12 +18,22 @@ key (``RELAY_VAPID_KEY_FILE``) and is never forwarded to a gateway. Wake-ups are
 thread of the process after the batch is committed: the answer to the batch never waits for
 them and never depends on them. A target that the push service refuses as gone is deleted.
 
+A UnifiedPush endpoint is chosen by a phone, so its host may be any public host, slow or
+mute. Its wake-ups have threads (and a DNS resolver) of their own, apart from APNs and FCM,
+and at most ``RELAY_UNIFIEDPUSH_PER_HOST`` waiting or in flight per host and per address:
+an endpoint that never answers delays neither APNs and FCM nor the other hosts. A device is
+woken through UnifiedPush once per ``RELAY_WAKE_INTERVAL`` whatever target it registers or
+removes in between, and a host receives at most ``RELAY_UNIFIEDPUSH_WAKES_PER_HOST`` wake-ups
+within ``RELAY_UNIFIEDPUSH_HOST_WINDOW`` (sliding windows kept in the database, shared by
+every process): the relay cannot be made to flood a host of a phone's choosing.
+
 A push token or endpoint is never written to a log nor given back in an answer; failures
 are logged with the platform (and the endpoint's host) and the kind of error only.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -32,7 +42,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -44,7 +54,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from . import limits, webpush
-from .models import PushToken
+from .models import PushToken, WakeSent
 from .wire import Rejected, unb64
 
 logger = logging.getLogger(__name__)
@@ -334,21 +344,27 @@ class UnifiedPush:
     def wake(self, target: Target) -> None:
         try:
             endpoint = webpush.parse_endpoint(target.token)
-            address = webpush.resolve_public(endpoint.host)
+            address = webpush.resolve_public(endpoint.host, webpush.wake_resolver)
         except webpush.Refused:
             raise Gone from None
         except webpush.Unresolved:
             raise SendFailed("the endpoint's name did not resolve") from None
         body = webpush.encrypt(unb64(target.p256dh), unb64(target.auth))
         extensions = {} if address.compressed == endpoint.host else {"sni_hostname": endpoint.host}
-        with self._client.stream(
-            "POST",
-            endpoint.url_at(address),
-            content=body,
-            headers=webpush.headers(self.vapid, endpoint),
-            extensions=extensions,
-        ) as answer:  # the body of the answer is never read
-            status = answer.status_code
+        # Many names may lead to one address: at most a few wake-ups to it at once.
+        if not _addresses.take(address.compressed):
+            raise SendFailed("too many wake-ups to this address at once")
+        try:
+            with self._client.stream(
+                "POST",
+                endpoint.url_at(address),
+                content=body,
+                headers=webpush.headers(self.vapid, endpoint),
+                extensions=extensions,
+            ) as answer:  # the body of the answer is never read
+                status = answer.status_code
+        finally:
+            _addresses.give(address.compressed)
         if 200 <= status < 300:
             return
         if status in (404, 410):
@@ -445,7 +461,40 @@ def vapid_public_key() -> str | None:
     return sender.vapid.public_b64 if isinstance(sender, UnifiedPush) else None
 
 
+class _Slots:
+    """Wake-ups of this process waiting or in flight, per key (a host, an address), at most
+    ``limits.unifiedpush_per_host()`` each: a key that answers slowly holds that many
+    threads, never more."""
+
+    def __init__(self) -> None:
+        self._held: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def take(self, key: str) -> bool:
+        with self._lock:
+            held = self._held.get(key, 0)
+            if held >= limits.unifiedpush_per_host():
+                return False
+            self._held[key] = held + 1
+            return True
+
+    def give(self, key: str) -> None:
+        with self._lock:
+            held = self._held.get(key, 0) - 1
+            if held > 0:
+                self._held[key] = held
+            else:
+                self._held.pop(key, None)
+
+
+_hosts = _Slots()
+_addresses = _Slots()
+
+# APNs, FCM and the gateway: their hosts are fixed and answer quickly.
 _executor: ThreadPoolExecutor | None = None
+# UnifiedPush: hosts chosen by phones, which may never answer. Threads of their own, so
+# that a slow endpoint never delays the wake-ups of APNs and FCM.
+_unifiedpush: ThreadPoolExecutor | None = None
 _executor_lock = threading.Lock()
 
 
@@ -467,6 +516,58 @@ def run_later(job: Callable[[], None]) -> None:
         _executor.submit(_in_thread, job)
 
 
+def run_unifiedpush(host: str, job: Callable[[], None]) -> bool:
+    """Runs ``job``, the wake-up of one endpoint of ``host``, in a UnifiedPush thread of
+    this process. ``False``, and nothing runs, when ``host`` already has
+    ``RELAY_UNIFIEDPUSH_PER_HOST`` wake-ups waiting or in flight. Replaced by the tests."""
+    global _unifiedpush
+    if not _hosts.take(host):
+        return False
+
+    def job_of_host() -> None:
+        try:
+            _in_thread(job)
+        finally:
+            _hosts.give(host)
+
+    with _executor_lock:
+        if _unifiedpush is None:
+            _unifiedpush = ThreadPoolExecutor(
+                max_workers=limits.unifiedpush_threads(), thread_name_prefix="relay-unifiedpush"
+            )
+        _unifiedpush.submit(job_of_host)
+    return True
+
+
+def _key(*parts: str) -> str:
+    return hashlib.sha256(":".join(parts).encode()).hexdigest()
+
+
+def _unifiedpush_allowed(host: str, space_id: str, device: str, now: datetime) -> bool:
+    """The sliding windows of a UnifiedPush wake-up, shared by every process: one per device
+    and ``RELAY_WAKE_INTERVAL``, whatever target the device registered or removed in
+    between; ``RELAY_UNIFIEDPUSH_WAKES_PER_HOST`` per host and
+    ``RELAY_UNIFIEDPUSH_HOST_WINDOW``. Counted when allowed."""
+    of_host, of_device = _key("host", host), _key("device", space_id, device)
+    window = timedelta(seconds=limits.unifiedpush_host_window())
+    interval = timedelta(seconds=limits.wake_interval())
+    WakeSent.objects.filter(key=of_host, at__lte=now - window).delete()
+    WakeSent.objects.filter(key=of_device, at__lte=now - interval).delete()
+    if WakeSent.objects.filter(key=of_device).exists():
+        return False
+    if WakeSent.objects.filter(key=of_host).count() >= limits.unifiedpush_wakes_per_host():
+        logger.warning("UnifiedPush wake-ups to %s are over the limit of the host.", host)
+        return False
+    WakeSent.objects.bulk_create([WakeSent(key=of_host, at=now), WakeSent(key=of_device, at=now)])
+    return True
+
+
+def _send_unifiedpush(pk: int, target: Target) -> None:
+    host = webpush.host_of(target.token)
+    if not run_unifiedpush(host, lambda: deliver([(pk, target)])):
+        logger.warning("A wake-up through %s was dropped: the host is busy.", target.where)
+
+
 def schedule(space_id: str, from_device: str) -> int:
     """Called in the transaction of an accepted batch of ``from_device``: marks the other
     devices of the space whose last wake-up is older than the interval, and sends their
@@ -481,16 +582,32 @@ def schedule(space_id: str, from_device: str) -> int:
         PushToken.objects.filter(space_id=space_id, platform__in=list(table))
         .exclude(device=from_device)
         .filter(due)
-        .values_list("pk", "platform", "token", "sandbox", "p256dh", "auth")
+        .values_list("pk", "device", "platform", "token", "sandbox", "p256dh", "auth")
     )
     taken: list[tuple[int, Target]] = []
-    for pk, platform, token, sandbox, p256dh, auth in rows:
+    for pk, device, platform, token, sandbox, p256dh, auth in rows:
         # A conditional update: of two batches at the same time, one alone takes it.
-        if PushToken.objects.filter(pk=pk).filter(due).update(last_wake=now):
-            taken.append((pk, Target(platform, token, sandbox, p256dh, auth)))
+        if not PushToken.objects.filter(pk=pk).filter(due).update(last_wake=now):
+            continue
+        if platform == "unifiedpush" and not _unifiedpush_allowed(
+            webpush.host_of(token), space_id, device, now
+        ):
+            continue
+        taken.append((pk, Target(platform, token, sandbox, p256dh, auth)))
     if taken:
-        transaction.on_commit(lambda: run_later(lambda: deliver(taken)))
+        transaction.on_commit(lambda: dispatch(taken))
     return len(taken)
+
+
+def dispatch(items: list[tuple[int, Target]]) -> None:
+    """Hands the wake-ups to their threads: one job for APNs, FCM and the gateway, one job
+    per UnifiedPush endpoint, in threads of their own."""
+    for pk, target in items:
+        if target.platform == "unifiedpush":
+            _send_unifiedpush(pk, target)
+    others = [item for item in items if item[1].platform != "unifiedpush"]
+    if others:
+        run_later(lambda: deliver(others))
 
 
 def deliver(items: list[tuple[int, Target]]) -> None:

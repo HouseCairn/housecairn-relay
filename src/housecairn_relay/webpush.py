@@ -43,9 +43,10 @@ import os
 import re
 import socket
 import struct
+import threading
 import time
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from typing import Any
@@ -207,27 +208,62 @@ def _getaddrinfo(host: str) -> list[str]:
 
 # Set by the tests to a fake resolver: no name is resolved on the network.
 resolver: Callable[[str], Iterable[str]] = _getaddrinfo
-_dns: ThreadPoolExecutor | None = None
 
 
 def _resolve_now(host: str) -> list[str]:
     return list(resolver(host))
 
 
-def resolve_public(host: str) -> Address:
+class Resolver:
+    """Resolves names in threads of its own, each lookup waited for ``DNS_TIMEOUT`` at
+    most. The system resolver cannot be interrupted: a lookup that hangs keeps its thread
+    until the system gives up. So a name has one lookup in flight at most, which every
+    caller of that name waits for, and a name that hangs holds one thread, never more:
+    names that hang cannot take the threads of the others."""
+
+    def __init__(self, workers: int, prefix: str) -> None:
+        self._workers, self._prefix = workers, prefix
+        self._pool: ThreadPoolExecutor | None = None
+        self._pending: dict[str, Future[list[str]]] = {}
+        self._lock = threading.Lock()
+
+    def _forget(self, host: str, done: Future[list[str]]) -> None:
+        with self._lock:
+            if self._pending.get(host) is done:
+                del self._pending[host]
+
+    def lookup(self, host: str) -> list[str]:
+        new = False
+        with self._lock:
+            pending = self._pending.get(host)
+            if pending is None:
+                if self._pool is None:
+                    self._pool = ThreadPoolExecutor(self._workers, thread_name_prefix=self._prefix)
+                pending = self._pool.submit(_resolve_now, host)
+                self._pending[host] = pending
+                new = True
+        if new:  # outside the lock: a lookup already done calls back in this thread
+            pending.add_done_callback(lambda done: self._forget(host, done))
+        return pending.result(timeout=DNS_TIMEOUT)
+
+
+# Registrations (the request of the phone) and wake-ups (the threads of push.py) never wait
+# for the same threads.
+registration_resolver = Resolver(4, "relay-dns")
+wake_resolver = Resolver(32, "relay-dns-wake")
+
+
+def resolve_public(host: str, using: Resolver | None = None) -> Address:
     """The address to connect to: the host when it is an address, otherwise the first one
     its name gives, each of which must be public (:class:`Refused` otherwise).
-    :class:`Unresolved` when the name gives no address within ``DNS_TIMEOUT``."""
-    global _dns
+    :class:`Unresolved` when the name gives no answer within ``DNS_TIMEOUT``."""
     literal = _ip(host)
     if literal is not None:
         if not is_public(literal):
             raise Refused("address")
         return literal
-    if _dns is None:
-        _dns = ThreadPoolExecutor(max_workers=4, thread_name_prefix="relay-dns")
     try:
-        found = _dns.submit(_resolve_now, host).result(timeout=DNS_TIMEOUT)
+        found = (using or registration_resolver).lookup(host)
     except (FutureTimeout, OSError, UnicodeError):
         raise Unresolved from None
     addresses = [_ip(str(text).split("%")[0]) for text in found]

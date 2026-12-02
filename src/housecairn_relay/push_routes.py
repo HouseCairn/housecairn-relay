@@ -45,8 +45,11 @@ class PushView(SpaceScopedView):
             "auth": target.auth,
         }
         # One target per device: a new one replaces the old wholly (keys included). When it
-        # changes (another platform, another distributor or endpoint), the interval between
-        # two wake-ups starts again for it.
+        # changes to another APNs or FCM token, the interval between two wake-ups starts
+        # again for it. Never for a UnifiedPush endpoint: its host is chosen by the phone,
+        # and a new endpoint at each request would let one device have the relay POST to a
+        # host of its choosing at its request rate (push.py also keeps the interval of a
+        # device across targets, and a limit per host).
         try:
             with transaction.atomic():
                 old = (
@@ -55,7 +58,7 @@ class PushView(SpaceScopedView):
                     .values_list("platform", "token")
                     .first()
                 )
-                if old != (target.platform, target.token):
+                if target.platform != "unifiedpush" and old != (target.platform, target.token):
                     values["last_wake"] = None
                 PushToken.objects.update_or_create(space=space, device=user.device, defaults=values)
         except IntegrityError:  # pragma: no cover -- the same device, at the same time

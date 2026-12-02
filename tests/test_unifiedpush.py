@@ -13,9 +13,11 @@ import base64
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -49,7 +51,7 @@ from conftest import (
     make_batch,
 )
 from housecairn_relay import push, webpush
-from housecairn_relay.models import PushToken
+from housecairn_relay.models import PushToken, WakeSent
 
 pytestmark = pytest.mark.django_db
 S = b64(SPACE)
@@ -129,6 +131,9 @@ class FakeDns:
 def dns(monkeypatch: pytest.MonkeyPatch) -> FakeDns:
     fake = FakeDns({HOST: [PUBLIC]})
     monkeypatch.setattr(webpush, "resolver", fake.resolve)
+    # Fresh resolvers: a lookup a test left hanging is never shared with the next test.
+    monkeypatch.setattr(webpush, "registration_resolver", webpush.Resolver(4, "test-dns"))
+    monkeypatch.setattr(webpush, "wake_resolver", webpush.Resolver(32, "test-dns-wake"))
     return fake
 
 
@@ -137,6 +142,7 @@ def server(monkeypatch: pytest.MonkeyPatch, dns: FakeDns) -> Iterator[FakePush]:
     fake = FakePush()
     monkeypatch.setattr(push, "transport", httpx.MockTransport(fake.handle))
     monkeypatch.setattr(push, "run_later", lambda job: job())
+    monkeypatch.setattr(push, "run_unifiedpush", lambda _host, job: job() or True)
     push._cache.clear()
     yield fake
     push._cache.clear()
@@ -537,29 +543,31 @@ def test_a_space_with_a_forbidden_endpoint_is_not_created(client: APIClient, dns
 
 def test_one_target_per_device_replaced_wholly(client: APIClient, dns: FakeDns) -> None:
     """FCM, then a distributor, then another distributor, then FCM again: one row, with
-    the keys of the current target only, and the interval starting again on each change."""
+    the keys of the current target only. The interval starts again for a new FCM token,
+    never for an endpoint: its host is chosen by the phone."""
     admin, _ = _space(client)
     fcm = {"platform": "fcm", "token": "fcm-" + secrets.token_urlsafe(40)}
     _register(admin, fcm)
-    PushToken.objects.update(last_wake=timezone.now())
+    woken = timezone.now()
+    PushToken.objects.update(last_wake=woken)
     first, second = PhoneKeys(), PhoneKeys()
     _register(admin, first.subscription())
     row = PushToken.objects.get()
-    assert (row.platform, row.p256dh, row.last_wake) == ("unifiedpush", b64(first.public), None)
-    PushToken.objects.update(last_wake=timezone.now())
+    assert (row.platform, row.p256dh, row.last_wake) == ("unifiedpush", b64(first.public), woken)
     _register(admin, first.subscription())  # the same again (each start of the app)
-    assert PushToken.objects.get().last_wake is not None
+    assert PushToken.objects.get().last_wake == woken
     dns.table["ntfy.example.org"] = [PUBLIC6]
     _register(admin, second.subscription(f"https://ntfy.example.org/{SECRET}"))
     row = PushToken.objects.get()
     assert (row.token, row.auth, row.last_wake) == (
         f"https://ntfy.example.org/{SECRET}",
         b64(second.auth),
-        None,
+        woken,
     )
     _register(admin, fcm)
     row = PushToken.objects.get()
     assert (row.platform, row.token, row.p256dh, row.auth) == ("fcm", fcm["token"], "", "")
+    assert row.last_wake is None  # another platform: the interval starts again
 
 
 # --- Wake-ups ------------------------------------------------------------------------------
@@ -748,6 +756,7 @@ def test_the_logs_hold_the_host_and_never_the_endpoint(
         ):
             _register(admin, phone.subscription())
             PushToken.objects.update(last_wake=None)
+            WakeSent.objects.all().delete()
             server.answer = answer
             _batch(member, seq, django_capture_on_commit_callbacks)
     assert len(server.seen) == 4
@@ -770,6 +779,7 @@ def test_the_interval_applies_to_unifiedpush(
         _batch(member, seq, django_capture_on_commit_callbacks)
     assert len(server.seen) == 1
     PushToken.objects.update(last_wake=timezone.now() - timedelta(minutes=21))
+    WakeSent.objects.update(at=timezone.now() - timedelta(minutes=21))
     _batch(member, 4, django_capture_on_commit_callbacks)
     assert len(server.seen) == 2
 
@@ -982,3 +992,278 @@ def test_the_endpoint_is_never_in_the_body_of_an_answer(client: APIClient, dns: 
     target = push.parse_target(PhoneKeys().subscription())
     assert SECRET not in repr(target)
     assert SECRET not in json.dumps(target.where)
+
+
+# --- Limits: no flood of a host, and a mute endpoint delays nobody -------------------------
+
+
+def test_a_device_is_woken_once_per_interval_whatever_target_it_gives(
+    client: APIClient,
+    server: FakePush,
+    vapid: webpush.Vapid,
+    dns: FakeDns,
+    django_capture_on_commit_callbacks: Any,
+) -> None:
+    """A new endpoint, a removal then a registration, or a detour through an FCM token,
+    before each batch: the device is still woken once per interval, whatever the host."""
+    admin, member = _space(client)
+    _register(admin, PhoneKeys().subscription())
+    _batch(member, 1, django_capture_on_commit_callbacks)
+    assert len(server.seen) == 1
+    seq = 2
+    for i in range(3):
+        endpoint = f"https://h{i}.example.net/{SECRET}"
+        dns.table[f"h{i}.example.net"] = [PUBLIC]
+        _register(admin, PhoneKeys().subscription(endpoint))
+        _batch(member, seq, django_capture_on_commit_callbacks)
+        assert admin.delete(f"/v1/spaces/{S}/push").status_code == 204
+        _register(admin, PhoneKeys().subscription(endpoint))
+        _batch(member, seq + 1, django_capture_on_commit_callbacks)
+        _register(admin, {"platform": "fcm", "token": "fcm-" + secrets.token_urlsafe(40)})
+        _register(admin, PhoneKeys().subscription(endpoint))
+        _batch(member, seq + 2, django_capture_on_commit_callbacks)
+        seq += 3
+    assert len(server.seen) == 1
+    # Once the interval has passed, the current endpoint is woken.
+    PushToken.objects.update(last_wake=timezone.now() - timedelta(minutes=21))
+    WakeSent.objects.update(at=timezone.now() - timedelta(minutes=21))
+    _batch(member, seq, django_capture_on_commit_callbacks)
+    assert [r.headers["host"] for r in server.seen] == [HOST, "h2.example.net"]
+
+
+def test_a_host_takes_at_most_its_limit_in_a_sliding_window(settings: Any) -> None:
+    settings.RELAY_UNIFIEDPUSH_WAKES_PER_HOST = 3
+    settings.RELAY_UNIFIEDPUSH_HOST_WINDOW = 3600
+    t0 = timezone.now()
+
+    def allowed(host: str, device: str, after: timedelta) -> bool:
+        return push._unifiedpush_allowed(host, S, device, t0 + after)
+
+    minute = timedelta(minutes=1)
+    assert [allowed(HOST, f"d{i}", i * minute) for i in range(5)] == [True] * 3 + [False] * 2
+    assert allowed("other.example.net", "d9", 5 * minute)  # another host has its own count
+    # Sliding: the first wake-up leaves the window an hour after it, not at a round hour.
+    assert not allowed(HOST, "d5", 59 * minute)
+    assert allowed(HOST, "d6", 60 * minute + timedelta(seconds=1))
+    assert not allowed(HOST, "d7", 60 * minute + timedelta(seconds=2))
+    # Neither a host nor a device is kept in clear: a SHA-256, in hexadecimal.
+    assert allowed("other.example.net", "phone-x", 6 * minute)
+    for key in WakeSent.objects.values_list("key", flat=True):
+        assert re.fullmatch(r"[0-9a-f]{64}", key)
+
+
+def test_a_host_over_its_limit_is_not_woken(
+    client: APIClient,
+    settings: Any,
+    server: FakePush,
+    vapid: webpush.Vapid,
+    django_capture_on_commit_callbacks: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings.RELAY_UNIFIEDPUSH_WAKES_PER_HOST = 0
+    admin, member = _space(client)
+    _register(admin, PhoneKeys().subscription())
+    with caplog.at_level(logging.WARNING):
+        _batch(member, 1, django_capture_on_commit_callbacks)
+    assert server.seen == []
+    assert PushToken.objects.exists()  # kept: woken again once the host is under its limit
+    assert f"to {HOST} are over the limit of the host" in caplog.text
+    assert SECRET not in caplog.text
+
+
+def test_the_counts_of_wake_ups_are_pruned(settings: Any) -> None:
+    from housecairn_relay.retention import prune
+
+    now = timezone.now()
+    WakeSent.objects.create(key="a" * 64, at=now - timedelta(hours=2))
+    WakeSent.objects.create(key="b" * 64, at=now - timedelta(minutes=30))
+    prune(now)
+    assert list(WakeSent.objects.values_list("key", flat=True)) == ["b" * 64]
+
+
+@pytest.fixture
+def threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real threads of push.py, fresh for the test."""
+    monkeypatch.setattr(push, "_executor", None)
+    monkeypatch.setattr(push, "_unifiedpush", None)
+    monkeypatch.setattr(push, "_hosts", push._Slots())
+    monkeypatch.setattr(push, "_addresses", push._Slots())
+
+
+def test_a_busy_host_gets_no_more_threads(settings: Any, threads: None) -> None:
+    settings.RELAY_UNIFIEDPUSH_PER_HOST = 2
+    release, names = threading.Event(), []
+
+    def mute() -> None:
+        names.append(threading.current_thread().name)
+        release.wait(timeout=10)
+
+    try:
+        assert push.run_unifiedpush("mute.example.net", mute)
+        assert push.run_unifiedpush("mute.example.net", mute)
+        assert not push.run_unifiedpush("mute.example.net", mute)  # dropped, not queued
+        other = threading.Event()
+        assert push.run_unifiedpush(HOST, other.set)
+        assert other.wait(timeout=2)
+    finally:
+        release.set()
+    assert all(name.startswith("relay-unifiedpush") for name in names)
+    deadline = time.monotonic() + 5
+    while not push._hosts.take("mute.example.net"):  # free again once they are done
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def _wake_setup(
+    settings: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Callable[[httpx.Request], httpx.Response],
+    resolve: Callable[[str], list[str]],
+) -> None:
+    """UnifiedPush and APNs on, the push servers and the DNS faked, the threads real."""
+    (tmp_path / "vapid.pem").write_text(webpush.new_vapid_pem())
+    settings.RELAY_VAPID_KEY_FILE = str(tmp_path / "vapid.pem")
+    apns_pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    (tmp_path / "key.p8").write_bytes(apns_pem)
+    settings.RELAY_APNS_KEY_FILE = str(tmp_path / "key.p8")
+    settings.RELAY_APNS_KEY_ID = "KEYID12345"
+    settings.RELAY_APNS_TEAM_ID = "TEAMID1234"
+    settings.RELAY_APNS_TOPIC = "app.example.housecairn"
+    monkeypatch.setattr(push, "transport", httpx.MockTransport(answer))
+    monkeypatch.setattr(webpush, "resolver", resolve)
+    monkeypatch.setattr(webpush, "wake_resolver", webpush.Resolver(32, "test-dns-wake"))
+    push._cache.clear()
+
+
+def _up(endpoint: str) -> push.Target:
+    phone = PhoneKeys()
+    return push.Target("unifiedpush", endpoint, False, b64(phone.public), b64(phone.auth))
+
+
+APPLE = "api.push.apple.com"
+
+
+def test_mute_endpoints_never_delay_apns(
+    settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threads: None
+) -> None:
+    """The measure of the review: four endpoints that never answer, then an APNs wake-up.
+    The APNs wake-up leaves at once, while the four still hang."""
+    release, hanging = threading.Event(), threading.Semaphore(0)
+    sent: dict[str, float] = {}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        host = request.headers["host"]
+        if host.startswith("mute-"):
+            hanging.release()
+            release.wait(timeout=15)
+            return httpx.Response(201)
+        sent[host] = time.monotonic()
+        return httpx.Response(200)
+
+    def resolve(host: str) -> list[str]:  # four hosts, four addresses
+        return [f"9.9.9.{10 + int(host[5])}"]
+
+    _wake_setup(settings, tmp_path, monkeypatch, answer, resolve)
+    mute = [_up(f"https://mute-{i}.example.net/{SECRET}") for i in range(4)]
+    try:
+        push.dispatch([(i, target) for i, target in enumerate(mute)])
+        for _ in mute:  # the four are in flight, each holding a thread
+            assert hanging.acquire(timeout=5)
+        start = time.monotonic()
+        push.dispatch([(9, push.Target("apns", secrets.token_hex(32)))])
+        deadline = start + 5
+        while APPLE not in sent:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert sent[APPLE] - start < 1.0  # not the 10 s of a mute endpoint
+        assert not release.is_set()  # the mute ones still hang
+    finally:
+        release.set()
+        push._cache.clear()
+
+
+def test_a_mute_address_takes_no_more_threads_under_other_names(
+    settings: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    threads: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Many names may lead to one address: the limit holds per address as well as per host,
+    and a wake-up beyond it is dropped at once, never queued."""
+    release, hanging = threading.Event(), threading.Semaphore(0)
+    seen: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["host"])
+        hanging.release()
+        release.wait(timeout=15)
+        return httpx.Response(201)
+
+    _wake_setup(settings, tmp_path, monkeypatch, answer, lambda _host: [PUBLIC])
+    settings.RELAY_UNIFIEDPUSH_PER_HOST = 1
+    try:
+        with caplog.at_level(logging.WARNING):
+            push.dispatch([(1, _up(f"https://mute.example.net/{SECRET}"))])
+            assert hanging.acquire(timeout=5)
+            push.dispatch([(2, _up(f"https://mute.example.net/{SECRET}"))])  # the same host
+            push.dispatch([(3, _up(f"https://alias.example.net/{SECRET}"))])  # same address
+            deadline = time.monotonic() + 5
+            while "unifiedpush (alias.example.net) failed: SendFailed" not in caplog.text:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+        assert "through unifiedpush (mute.example.net) was dropped" in caplog.text
+        assert seen == ["mute.example.net"]
+        assert SECRET not in caplog.text
+    finally:
+        release.set()
+        push._cache.clear()
+
+
+def test_names_that_never_resolve_do_not_fail_the_others(
+    settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threads: None
+) -> None:
+    """Four names whose lookup hangs, then an endpoint whose name resolves: it is woken at
+    once, not refused as unresolved; and a name that hangs holds one lookup, not more."""
+    release = threading.Event()
+    sent: dict[str, float] = {}
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent[request.headers["host"]] = time.monotonic()
+        return httpx.Response(201)
+
+    def resolve(host: str) -> list[str]:
+        asked.append(host)
+        if host.startswith("dark-"):
+            release.wait(timeout=15)
+        return [PUBLIC]
+
+    _wake_setup(settings, tmp_path, monkeypatch, answer, resolve)
+    dark = [_up(f"https://dark-{i}.example.net/{SECRET}") for i in range(4)]
+    try:
+        push.dispatch([(i, target) for i, target in enumerate(dark)])
+        deadline = time.monotonic() + 5
+        while len(asked) < 4:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        start = time.monotonic()
+        push.dispatch([(9, _up(ENDPOINT))])
+        while HOST not in sent:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert sent[HOST] - start < 1.0  # not the 3 s of a lookup that hangs
+        # The same names again: they wait for the lookups in flight, and ask for no more.
+        monkeypatch.setattr(webpush, "DNS_TIMEOUT", 0.2)
+        for name in ("dark-0.example.net", "dark-1.example.net"):
+            with pytest.raises(webpush.Unresolved):
+                webpush.resolve_public(name, webpush.wake_resolver)
+        assert sorted(asked) == sorted([f"dark-{i}.example.net" for i in range(4)] + [HOST])
+    finally:
+        release.set()
+        push._cache.clear()

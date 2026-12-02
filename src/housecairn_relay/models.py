@@ -207,6 +207,22 @@ class PushToken(models.Model):
         return f"{self.space_id}:{self.device}:{self.platform}"
 
 
+class WakeSent(models.Model):
+    """One UnifiedPush wake-up taken, for the sliding windows of ``push.py``: per host of
+    an endpoint (``RELAY_UNIFIEDPUSH_WAKES_PER_HOST``) and per device (one per
+    ``RELAY_WAKE_INTERVAL``, whatever target the device registers or removes in between).
+    ``key`` is a SHA-256 of what is counted: neither a host nor a device is kept in clear."""
+
+    key = models.CharField(max_length=64)
+    at = models.DateTimeField()
+
+    class Meta:
+        indexes = [models.Index(fields=["key", "at"], name="relay_wake_sent_key_at")]
+
+    def __str__(self) -> str:
+        return f"{self.key[:8]}@{self.at:%Y-%m-%dT%H:%M:%S}"
+
+
 class Token(models.Model):
     """A bearer token of one device of one space, stored as its SHA-256 only."""
 

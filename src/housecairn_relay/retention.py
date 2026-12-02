@@ -16,8 +16,8 @@ from django.db import transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
-from . import storage
-from .models import Hits, Invite, Snapshot, Space
+from . import limits, storage
+from .models import Hits, Invite, Snapshot, Space, WakeSent
 from .throttling import DAILY, day_of
 
 DELAY = timedelta(days=30)
@@ -92,4 +92,7 @@ def prune(now: datetime | None = None) -> Pruned:
     # this one.
     Hits.objects.filter(window__lt=now - timedelta(hours=1)).exclude(key__startswith=DAILY).delete()
     Hits.objects.filter(key__startswith=DAILY, window__lt=day_of(now)).delete()
+    # UnifiedPush wake-ups older than both of their sliding windows (push.py).
+    kept = max(limits.unifiedpush_host_window(), limits.wake_interval())
+    WakeSent.objects.filter(at__lte=now - timedelta(seconds=kept)).delete()
     return total
