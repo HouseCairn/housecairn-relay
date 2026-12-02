@@ -57,16 +57,21 @@ from `main`, with the tags `edge` and `sha-<commit>`: see
   the same 404 for an invitation that is unknown, used, expired or claimed with a wrong
   proof; the claim (`nonce`, sealed `box`) is read back or deleted by the inviting device
   only; `prune_relay` drops expired invitations;
-- push (section 3.5, push part): each device registers or removes its push token; an
+- push (section 3.5, push part): each device registers or removes its push target, one per
+  device: an APNs or FCM token, or a UnifiedPush endpoint with its encryption keys; an
   accepted batch wakes the other devices of the space, at most once every 20 minutes per
   device, after the batch is committed and out of its request, with a wake-up that carries
-  nothing (APNs background push of priority 5, FCM data message with no key). APNs and FCM
-  are woken directly when their credentials are set, otherwise through a push gateway
-  (`RELAY_PUSH_GATEWAY`), otherwise not at all. A token the push service reports gone is
-  deleted; tokens are never logged. With `RELAY_MODE=gateway` the same project is a push
-  gateway: `POST /v1/wake {"platform", "token", "sandbox"}`, nothing stored, limits per
-  address of a relay and per push token. Tested against fake servers only, not yet against
-  the real APNs and FCM.
+  nothing (APNs background push of priority 5, FCM data message with no key, UnifiedPush a
+  Web Push message whose encrypted plaintext is empty). APNs and FCM are woken directly when
+  their credentials are set, otherwise through a push gateway (`RELAY_PUSH_GATEWAY`),
+  otherwise not at all; UnifiedPush is woken by the relay itself, signed with its own VAPID
+  key (`RELAY_VAPID_KEY_FILE`), and the endpoint a phone gives is only reached on a public
+  address, vetted when it is registered and again before each wake-up
+  ([docs/unifiedpush.md](docs/unifiedpush.md)). A target the push service reports gone is
+  deleted; tokens and endpoints are never logged. With `RELAY_MODE=gateway` the same project
+  is a push gateway for APNs and FCM: `POST /v1/wake {"platform", "token", "sandbox"}`,
+  nothing stored, limits per address of a relay and per push token. Tested against fake
+  servers only, not yet against the real APNs, FCM and UnifiedPush servers.
 
 Not there yet: entitlements and the store notifications.
 
@@ -74,7 +79,8 @@ Not there yet: entitlements and the store notifications.
 
 A reusable Django app, `housecairn_relay`, in a small standalone project (`relay_project`):
 Python 3.13, Django 5.2 LTS, Django REST framework, PyNaCl for Ed25519 signatures, httpx
-(with h2) and PyJWT for push wake-ups, SQLite by default and PostgreSQL as an option. The decisions are in
+(with h2) and PyJWT for push wake-ups (with pyca/cryptography, which PyJWT already brings,
+to encrypt a UnifiedPush wake-up), SQLite by default and PostgreSQL as an option. The decisions are in
 [ADR 0005](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/adr/0005-relay-server.md)
 of the mobile repository, and what the relay can and cannot see in its
 [threat model](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/threat-model.md).
@@ -89,7 +95,8 @@ uv run pytest
 Settings are environment variables: `DATABASE_URL` (SQLite in `data/` by default),
 `ALLOWED_HOSTS`, `DEBUG`, `RELAY_FILES_DIR` (`data/files` by default), the limits
 (`RELAY_SPACE_BYTES` and the others), `RELAY_PROXIES`, the push credentials
-(`RELAY_APNS_*`, `RELAY_FCM_SERVICE_ACCOUNT_FILE`), `RELAY_PUSH_GATEWAY` and `RELAY_MODE`;
+(`RELAY_APNS_*`, `RELAY_FCM_SERVICE_ACCOUNT_FILE`), `RELAY_PUSH_GATEWAY`, the VAPID key of
+UnifiedPush (`RELAY_VAPID_KEY_FILE`, `RELAY_VAPID_SUBJECT`) and `RELAY_MODE`;
 see `src/relay_project/settings.py`.
 Run `uv run python manage.py prune_relay` once a day; the container image does it by itself.
 

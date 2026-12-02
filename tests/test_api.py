@@ -37,7 +37,7 @@ def test_info_and_the_protocol_header(client: APIClient) -> None:
     body = answer.json()
     assert body["protocols"] == [1]
     assert body["entitlement_required"] is False
-    assert body["push"] == {"apns": False, "fcm": False}
+    assert body["push"] == {"apns": False, "fcm": False, "unifiedpush": False}
     assert body["limits"] == {
         "record_bytes": 8192,
         "envelopes_per_request": 64,

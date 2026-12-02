@@ -39,6 +39,11 @@ of the mobile repository; the protocol is in its
   the tests on SQLite and PostgreSQL;
 - a test fails when the relay's code reaches a decryption function, and another when a
   token, a request body or a key reaches the logs;
+- the UnifiedPush endpoint a phone gives is a request forgery surface: the relay reaches it
+  only on port 443 of a public address, checked when it is registered, when its name is
+  resolved before each wake-up and on the connected socket, without following redirections
+  ([docs/unifiedpush.md](docs/unifiedpush.md)); tests cover each class of refused address,
+  DNS rebinding and redirections;
 - dependency review refuses a new dependency with a known vulnerability or a license outside
   the allowed list;
 - zizmor checks the GitHub Actions workflows;

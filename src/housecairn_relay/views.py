@@ -199,15 +199,17 @@ class InfoView(PublicView):
                     "limits": limits.gateway_announced(),
                 }
             )
-        return Response(
-            {
-                "protocols": [1],
-                "features": [],
-                "entitlement_required": False,
-                "push": push.announced(),
-                "limits": {**LIMITS, **limits.announced()},
-            }
-        )
+        info: dict[str, Any] = {
+            "protocols": [1],
+            "features": [],
+            "entitlement_required": False,
+            "push": push.announced(),
+            "limits": {**LIMITS, **limits.announced()},
+        }
+        vapid = push.vapid_public_key()
+        if vapid is not None:  # given by the app to its UnifiedPush distributor
+            info["vapid"] = vapid
+        return Response(info)
 
 
 class SpacesView(PublicView):
@@ -220,6 +222,10 @@ class SpacesView(PublicView):
             if state.recovery is None:  # pragma: no cover -- set by every valid genesis
                 raise Rejected("genesis without a recovery key")
             space_id, recovery_id = b64(space_bytes), b64(state.recovery.id)
+            target = None
+            if body.get("push") is not None:  # section 3.1: optional
+                target = push.parse_target(body["push"])
+                push.vet(target)  # a DNS lookup: never inside the transaction
             with transaction.atomic():
                 if Space.objects.filter(id=space_id).exists():
                     return error(409, "A space with this id exists.")
@@ -230,14 +236,15 @@ class SpacesView(PublicView):
                 )
                 Record.objects.create(space=space, n=0, payload=genesis.payload, sig=genesis.sig)
                 _store_envelopes(space, state, body.get("envelopes", []))
-                if body.get("push") is not None:  # section 3.1: optional
-                    target = push.parse_target(body["push"])
+                if target is not None:
                     PushToken.objects.create(
                         space=space,
                         device=b64(_genesis_device(genesis)),
                         platform=target.platform,
                         token=target.token,
                         sandbox=target.sandbox,
+                        p256dh=target.p256dh,
+                        auth=target.auth,
                     )
         except IntegrityError:  # the same space or recovery key, created at the same time
             return error(409, "A space with this id or this recovery key exists.")

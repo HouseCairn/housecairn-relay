@@ -4,17 +4,22 @@
 When a batch is accepted, the other devices of the space that registered a push token are
 woken, at most once every ``RELAY_WAKE_INTERVAL`` seconds (20 minutes) per device. The
 wake-up carries nothing: APNs ``{"aps": {"content-available": 1}}`` as a background
-notification of priority 5, FCM a data message with no key. It never holds a space id, a
-count or a title.
+notification of priority 5, FCM a data message with no key, UnifiedPush a Web Push message
+whose plaintext is empty (``webpush.py``). It never holds a space id, a count or a title.
 
-Each platform is woken directly when its credentials are set (an APNs token key, an FCM
+Each device has one target: an APNs or FCM token, or the endpoint a UnifiedPush distributor
+gave, with its encryption keys. The app chooses (UnifiedPush first on Android when the phone
+has a distributor, FCM otherwise, APNs on iOS) and replaces its target when it changes.
+
+APNs and FCM are woken directly when their credentials are set (an APNs token key, an FCM
 service account), otherwise through ``RELAY_PUSH_GATEWAY`` when it is set, otherwise not at
-all. Wake-ups are sent by a thread of the process after the batch is committed: the answer
-to the batch never waits for them and never depends on them. A token that APNs or FCM
-refuses as gone is deleted.
+all. UnifiedPush needs no credentials of the publisher: the relay signs with its own VAPID
+key (``RELAY_VAPID_KEY_FILE``) and is never forwarded to a gateway. Wake-ups are sent by a
+thread of the process after the batch is committed: the answer to the batch never waits for
+them and never depends on them. A target that the push service refuses as gone is deleted.
 
-A push token is never written to a log nor given back in an answer; failures are logged
-with the platform and the kind of error only.
+A push token or endpoint is never written to a log nor given back in an answer; failures
+are logged with the platform (and the endpoint's host) and the kind of error only.
 """
 
 from __future__ import annotations
@@ -38,14 +43,17 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import limits
+from . import limits, webpush
 from .models import PushToken
-from .wire import Rejected
+from .wire import Rejected, unb64
 
 logger = logging.getLogger(__name__)
 
-PLATFORMS = ("apns", "fcm")
+PLATFORMS = ("apns", "fcm", "unifiedpush")
+# What a push gateway takes: the platforms that need the publisher's credentials.
+GATEWAY_PLATFORMS = ("apns", "fcm")
 TOKEN_MAX = 1024
+NOT_PUBLIC = "endpoint is not an https URL of a public push server on port 443"
 # An APNs device token is hexadecimal (Apple advises not to rely on its length); an FCM
 # registration token is URL-safe text. Either goes into a URL or a JSON body: nothing else
 # is taken.
@@ -69,24 +77,38 @@ transport: httpx.BaseTransport | None = None
 
 @dataclass(frozen=True)
 class Target:
-    """A device to wake: its platform, its push token and the APNs environment."""
+    """A device to wake: its platform, its push token (for UnifiedPush, the endpoint), the
+    APNs environment, and for UnifiedPush the phone's encryption keys (RFC 8291, b64)."""
 
     platform: str
     token: str = ""
     sandbox: bool = False
+    p256dh: str = ""
+    auth: str = ""
 
     def __repr__(self) -> str:  # never the token, in a log or a traceback
         return f"Target({self.platform}, sandbox={self.sandbox})"
 
+    @property
+    def where(self) -> str:
+        """The platform, and the endpoint's host for UnifiedPush: what a log line says."""
+        if self.platform == "unifiedpush":
+            return f"unifiedpush ({webpush.host_of(self.token)})"
+        return self.platform
 
-def parse_target(data: object) -> Target:
-    """``{"platform", "token", "sandbox"}`` of ``PUT …/push`` and ``POST /v1/wake``. The
-    refusal never repeats the token."""
+
+def parse_target(data: object, platforms: tuple[str, ...] = PLATFORMS) -> Target:
+    """``{"platform", "token", "sandbox"}`` of ``PUT …/push`` and ``POST /v1/wake``, or
+    ``{"platform": "unifiedpush", "endpoint", "keys": {"p256dh", "auth"}}`` (the form of a
+    Web Push subscription). The refusal never repeats the token or the endpoint. The form
+    only: the name of an endpoint is resolved by :func:`vet`."""
     if not isinstance(data, dict):
         raise Rejected("the body is not a JSON object")
     platform = data.get("platform")
-    if not isinstance(platform, str) or platform not in PLATFORMS:
-        raise Rejected("platform is not apns or fcm")
+    if not isinstance(platform, str) or platform not in platforms:
+        raise Rejected(f"platform is not {', '.join(platforms[:-1])} or {platforms[-1]}")
+    if platform == "unifiedpush":
+        return _parse_unifiedpush(data)
     token = data.get("token")
     if (
         not isinstance(token, str)
@@ -98,6 +120,39 @@ def parse_target(data: object) -> Target:
     if not isinstance(sandbox, bool):
         raise Rejected("sandbox is not a boolean")
     return Target(platform, token, sandbox)
+
+
+def _parse_unifiedpush(data: dict[str, Any]) -> Target:
+    endpoint = data.get("endpoint")
+    try:
+        webpush.parse_endpoint(endpoint)
+    except webpush.Refused:
+        raise Rejected(NOT_PUBLIC) from None
+    assert isinstance(endpoint, str)  # noqa: S101 -- parse_endpoint took it, for mypy
+    keys = data.get("keys")
+    if not isinstance(keys, dict):
+        raise Rejected("keys is not a JSON object")
+    p256dh = unb64(keys.get("p256dh"), length=webpush.KEY_BYTES, what="keys.p256dh")
+    if not webpush.is_p256_point(p256dh):
+        raise Rejected("keys.p256dh is not a P-256 public key")
+    unb64(keys.get("auth"), length=webpush.AUTH_BYTES, what="keys.auth")
+    if not isinstance(data.get("sandbox", False), bool):
+        raise Rejected("sandbox is not a boolean")
+    return Target("unifiedpush", endpoint, False, keys["p256dh"], keys["auth"])
+
+
+def vet(target: Target) -> None:
+    """At registration, the name of a UnifiedPush endpoint must give public addresses only.
+    A name that gives no answer now is taken: it is resolved and checked again before every
+    wake-up, which alone decides where the relay connects."""
+    if target.platform != "unifiedpush":
+        return
+    try:
+        webpush.resolve_public(webpush.parse_endpoint(target.token).host)
+    except webpush.Refused:
+        raise Rejected(NOT_PUBLIC) from None
+    except webpush.Unresolved:
+        pass
 
 
 class Gone(Exception):  # noqa: N818 -- an answer of the push service, not a failure
@@ -261,6 +316,46 @@ class Gateway:
         raise SendFailed(f"the gateway answered {answer.status_code}")
 
 
+class UnifiedPush:
+    """A Web Push message to the endpoint (``webpush.py``): the name is resolved and vetted
+    before each wake-up, the connection goes to the vetted address only. 2xx is delivered;
+    404 and 410 (RFC 8030 section 7.3), or an endpoint that now leads to an address the
+    relay may not reach, delete the target; anything else keeps it."""
+
+    def __init__(self, vapid: webpush.Vapid) -> None:
+        self.vapid = vapid
+        self._client = httpx.Client(
+            transport=transport if transport is not None else webpush.PublicTransport(),
+            timeout=webpush.TIMEOUT,
+            follow_redirects=False,
+            trust_env=False,
+        )
+
+    def wake(self, target: Target) -> None:
+        try:
+            endpoint = webpush.parse_endpoint(target.token)
+            address = webpush.resolve_public(endpoint.host)
+        except webpush.Refused:
+            raise Gone from None
+        except webpush.Unresolved:
+            raise SendFailed("the endpoint's name did not resolve") from None
+        body = webpush.encrypt(unb64(target.p256dh), unb64(target.auth))
+        extensions = {} if address.compressed == endpoint.host else {"sni_hostname": endpoint.host}
+        with self._client.stream(
+            "POST",
+            endpoint.url_at(address),
+            content=body,
+            headers=webpush.headers(self.vapid, endpoint),
+            extensions=extensions,
+        ) as answer:  # the body of the answer is never read
+            status = answer.status_code
+        if 200 <= status < 300:
+            return
+        if status in (404, 410):
+            raise Gone
+        raise SendFailed(f"the push server answered {status}")
+
+
 def _setting(name: str) -> str:
     value = getattr(settings, name, "")
     return value if isinstance(value, str) else ""
@@ -275,6 +370,8 @@ def _config() -> tuple[str, ...]:
         "RELAY_APNS_TOPIC",
         "RELAY_FCM_SERVICE_ACCOUNT_FILE",
         "RELAY_PUSH_GATEWAY",
+        "RELAY_VAPID_KEY_FILE",
+        "RELAY_VAPID_SUBJECT",
     )
     return tuple(_setting(name) for name in names)
 
@@ -284,8 +381,14 @@ _cache_lock = threading.Lock()
 
 
 def _build(config: tuple[str, ...]) -> tuple[dict[str, Sender], dict[str, Sender]]:
-    mode, key_file, key_id, team_id, topic, fcm_file, gateway = config
+    mode, key_file, key_id, team_id, topic, fcm_file, gateway, vapid_file, subject = config
     direct: dict[str, Sender] = {}
+    if vapid_file and mode != "gateway":  # a gateway wakes APNs and FCM only
+        try:
+            vapid = webpush.load_vapid(Path(vapid_file).read_text("ascii"), subject)
+            direct["unifiedpush"] = UnifiedPush(vapid)
+        except (OSError, ValueError, TypeError):  # never the message: it may quote the key
+            logger.warning("UnifiedPush is off: the VAPID key file or subject cannot be used.")
     if key_file and key_id and team_id and topic:
         try:
             direct["apns"] = Apns(Path(key_file).read_text("utf-8"), key_id, team_id, topic)
@@ -299,7 +402,7 @@ def _build(config: tuple[str, ...]) -> tuple[dict[str, Sender], dict[str, Sender
     used = dict(direct)
     if mode != "gateway" and gateway.startswith("https://"):
         forward = Gateway(gateway)
-        for platform in PLATFORMS:
+        for platform in GATEWAY_PLATFORMS:
             used.setdefault(platform, forward)
     elif mode != "gateway" and gateway:
         logger.warning("The push gateway is off: RELAY_PUSH_GATEWAY is not https.")
@@ -333,6 +436,13 @@ def announced() -> dict[str, bool]:
     """``push`` of ``GET /v1/info``."""
     table = direct_senders() if gateway_mode() else senders()
     return {platform: platform in table for platform in PLATFORMS}
+
+
+def vapid_public_key() -> str | None:
+    """``vapid`` of ``GET /v1/info``: the relay's VAPID public key, which the app gives to
+    its UnifiedPush distributor when it registers. ``None`` when UnifiedPush is off."""
+    sender = senders().get("unifiedpush")
+    return sender.vapid.public_b64 if isinstance(sender, UnifiedPush) else None
 
 
 _executor: ThreadPoolExecutor | None = None
@@ -371,13 +481,13 @@ def schedule(space_id: str, from_device: str) -> int:
         PushToken.objects.filter(space_id=space_id, platform__in=list(table))
         .exclude(device=from_device)
         .filter(due)
-        .values_list("pk", "platform", "token", "sandbox")
+        .values_list("pk", "platform", "token", "sandbox", "p256dh", "auth")
     )
     taken: list[tuple[int, Target]] = []
-    for pk, platform, token, sandbox in rows:
+    for pk, platform, token, sandbox, p256dh, auth in rows:
         # A conditional update: of two batches at the same time, one alone takes it.
         if PushToken.objects.filter(pk=pk).filter(due).update(last_wake=now):
-            taken.append((pk, Target(platform, token, sandbox)))
+            taken.append((pk, Target(platform, token, sandbox, p256dh, auth)))
     if taken:
         transaction.on_commit(lambda: run_later(lambda: deliver(taken)))
     return len(taken)
@@ -393,6 +503,6 @@ def deliver(items: list[tuple[int, Target]]) -> None:
             sender.wake(target)
         except Gone:
             PushToken.objects.filter(pk=pk, token=target.token).delete()
-            logger.info("A push token refused by %s was deleted.", target.platform)
+            logger.info("A push token refused by %s was deleted.", target.where)
         except Exception as exc:  # never the message: it may hold a URL with a token
-            logger.warning("A wake-up through %s failed: %s.", target.platform, type(exc).__name__)
+            logger.warning("A wake-up through %s failed: %s.", target.where, type(exc).__name__)

@@ -188,9 +188,13 @@ class PushToken(models.Model):
 
     space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name="+")
     device = models.CharField(max_length=22)
-    platform = models.CharField(max_length=8)  # "apns" or "fcm"
-    token = models.TextField()
+    platform = models.CharField(max_length=16)  # "apns", "fcm" or "unifiedpush"
+    token = models.TextField()  # for UnifiedPush, the endpoint: a capability URL
     sandbox = models.BooleanField(default=False)
+    # UnifiedPush only: the phone's P-256 public key and authentication secret (RFC 8291),
+    # b64. Public values: they let the relay encrypt for the phone, never decrypt.
+    p256dh = models.CharField(max_length=87, blank=True, default="")
+    auth = models.CharField(max_length=22, blank=True, default="")
     # The last wake-up sent to this device: at most one per ``RELAY_WAKE_INTERVAL``.
     last_wake = models.DateTimeField(null=True, blank=True)
 

@@ -61,8 +61,14 @@ and commit the migration; CI fails when one is missing.
   [protocol](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/protocol.md) of the
   mobile repository. A change of what it accepts or answers follows that document; a change of
   the protocol itself starts there.
-- It never decrypts: its code imports no decryption function of libsodium or PyNaCl
-  (`tests/test_never_decrypts.py` fails otherwise). It verifies signatures and hashes only.
+- It never decrypts: its code imports no decryption function of libsodium or PyNaCl, nor
+  pyca/cryptography (`tests/test_never_decrypts.py` fails otherwise). It verifies signatures
+  and hashes only. One exception, pinned by that test: `webpush.py` imports the few
+  primitives of pyca/cryptography that *encrypt* a UnifiedPush wake-up for the phone
+  (RFC 8291: ECDH, HKDF, AES-128-GCM), and names no decryption.
+- An address a client gives (a UnifiedPush endpoint) is reached only through
+  `webpush.PublicTransport`, never with a plain HTTP client: see
+  [docs/unifiedpush.md](docs/unifiedpush.md).
 - It logs no token, request body or key (`tests/test_logs.py`).
 - The membership log is verified from its first record, with the same rules as the app; the
   test vectors of the mobile repository are copied in `tests/fixtures/` with the commit they
