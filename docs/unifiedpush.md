@@ -177,9 +177,61 @@ used for one ECDH with the phone's public key and dropped. `webpush.py` is the o
 that imports pyca/cryptography, and only what encrypts; `tests/test_never_decrypts.py` pins
 the list.
 
+## Test mode: the push server of a test network
+
+A continuous integration that proves a real wake-up (relay, then a ntfy server in a
+container, then the distributor of an emulator, then a sync) needs what the relay refuses
+above, rightly: plain HTTP, a private address of the Docker network, a port other than 443.
+Two settings open exactly that, for the origins named and nothing else
+(`src/housecairn_relay/testmode.py`):
+
+- `RELAY_TEST_MODE=true`, never true by default;
+- `RELAY_TEST_PUSH_ORIGINS`, comma-separated origins, each written exactly
+  `scheme://host:port`: `http` or `https`, a DNS name (one label is enough, `ntfy`) or an IP
+  address, an explicit port, nothing after it. For example `http://ntfy:80`.
+
+An endpoint whose origin is one of them (`http://ntfy/up...?up=1` is `http://ntfy:80`) may
+be HTTP, on that port, at any address its name gives. **Everything else is unchanged**: an
+endpoint of any other origin is vetted as above, even when its name leads into the same
+network (another port of the same host, HTTPS to it, another container, the ntfy server by
+its address: all refused); the relay still connects to the address it resolved and checks
+it at the socket (only that address and port, only during that wake-up); no redirection,
+the same delays, the same limits per host and per address, the same empty encrypted
+message, the host alone in the log. There is no switch that opens private addresses as a
+whole.
+
+**Never on a relay others use.** A listed origin is trusted wholly: a phone could make the
+relay send requests to it, over HTTP, without any check of the address. The relay therefore
+refuses to start:
+
+- with `RELAY_TEST_PUSH_ORIGINS` and without `RELAY_TEST_MODE=true`:
+  `RELAY_TEST_PUSH_ORIGINS is set without RELAY_TEST_MODE=true: ...`;
+- with `RELAY_TEST_MODE=true` and a setting of a relay in production: push credentials
+  (`RELAY_APNS_*`, `RELAY_FCM_SERVICE_ACCOUNT_FILE`), a push gateway (`RELAY_PUSH_GATEWAY`),
+  the gateway mode, or a reverse proxy in front of it (`RELAY_PROXIES` above 0):
+  `RELAY_TEST_MODE=true with settings of a relay in production (...)`;
+- with an origin not written exactly (`http://ntfy` without its port, a path, a wildcard).
+
+The container stops before its migrations with `housecairn-relay: refused to start: <the
+reason>`. `manage.py check --deploy` fails in test mode (`housecairn_relay.E001`), and each
+process logs at start: `TEST MODE: UnifiedPush endpoints of http://ntfy:80 are reached over
+HTTP, on the port of their origin, at private addresses. Never use it on a relay others use.`
+
+The CI of this repository runs it on every pull request (`.github/scripts/image-unifiedpush.sh`,
+in the `Image` job): the image under test and `binwiederhier/ntfy` on one Docker network, the
+relay with `RELAY_TEST_PUSH_ORIGINS=http://ntfy:80`. A device registers
+`http://ntfy/<topic>?up=1`, a subscriber reads the topic, another device sends a batch, and
+the subscriber receives the 103 bytes of the wake-up, which the phone's keys open to nothing.
+The same run checks the refusals at start, `check --deploy`, the four origins not listed,
+and that the log never names the topic. [Self-hosting](self-hosting.md#test-mode-ntfy-in-a-test-network)
+gives the Compose file of such a test network.
+
+`tests/test_test_mode.py` covers the settings and every refusal; `tests/test_unifiedpush.py`
+the endpoints taken and refused with the setting active, the wake-up, and the transport.
+
 ## Not done here
 
-- No test against a real push server or distributor yet: the push servers are fake
-  (`httpx.MockTransport`) in the tests.
+- No test against the push servers of real distributors on the Internet: the tests use fake
+  ones (`httpx.MockTransport`), and the CI one ntfy server in a container, in test mode.
 - The app's side (choosing a distributor, registering with `vapid`, the fallback to FCM) is
   in the mobile repository.

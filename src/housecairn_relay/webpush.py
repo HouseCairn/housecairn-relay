@@ -30,6 +30,12 @@ checks the address once more just before connecting and the address of the conne
 socket after, follows no redirection, bounds every phase (5 s) and the whole exchange
 (10 s), and never reads the answer's body: only its status is used.
 
+**Tests only**: with ``RELAY_TEST_MODE`` on, an endpoint whose origin is written exactly in
+``RELAY_TEST_PUSH_ORIGINS`` (``testmode.py``) may be ``http://``, on the port of its origin,
+with a name of one label, at any address its name gives: the ntfy server of a test network.
+The connection still goes to the address resolved, checked at the socket, with the same
+delays, no redirection and the same limits. Any other endpoint is vetted as above.
+
 This module is the only one of the relay that imports ``cryptography``, to *encrypt* the
 empty wake-up with the phone's public key (RFC 8291): it never decrypts anything, and holds
 no key able to (``tests/test_never_decrypts.py``).
@@ -45,9 +51,11 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -59,6 +67,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from django.conf import settings
+
+from . import testmode
 
 ENDPOINT_MAX = 1000  # bytes (AND_3.1.0, Resources, "Endpoint")
 # Port 443 only: push servers are public HTTPS services; another port would let a phone
@@ -127,10 +138,14 @@ def is_public(address: Address) -> bool:
 @dataclass(frozen=True)
 class Endpoint:
     """An endpoint as the relay takes it: a host (a lower-case DNS name, or a public
-    address) and the path with its query. Its ``repr`` shows the host only."""
+    address) and the path with its query; ``https`` on port 443, unless its origin is one
+    of ``RELAY_TEST_PUSH_ORIGINS`` (``test``). Its ``repr`` shows the host only."""
 
     host: str
     path: str
+    scheme: str = "https"
+    port: int = PORT
+    test: bool = False
 
     def __repr__(self) -> str:  # never the path: it is the secret of the capability URL
         return f"Endpoint({self.host})"
@@ -140,19 +155,57 @@ class Endpoint:
         return f"[{self.host}]" if ":" in self.host else self.host
 
     @property
+    def _port(self) -> str:
+        return "" if self.port == testmode.DEFAULT_PORTS[self.scheme] else f":{self.port}"
+
+    @property
+    def authority(self) -> str:
+        """The ``Host`` header: the host, and the port when it is not the scheme's."""
+        return self.netloc + self._port
+
+    @property
     def origin(self) -> str:
         """The ``aud`` of the VAPID token (RFC 8292 section 2)."""
-        return f"https://{self.netloc}"
+        return f"{self.scheme}://{self.authority}"
 
     def url_at(self, address: Address) -> str:
         """The endpoint's URL with the vetted address in place of the name."""
         at = f"[{address.compressed}]" if address.version == 6 else address.compressed
-        return f"https://{at}{self.path}"
+        return f"{self.scheme}://{at}{self._port}{self.path}"
+
+
+def listed_origins() -> tuple[str, ...]:
+    """``RELAY_TEST_PUSH_ORIGINS``, only while ``RELAY_TEST_MODE`` is on."""
+    if not getattr(settings, "RELAY_TEST_MODE", False):
+        return ()
+    return tuple(getattr(settings, "RELAY_TEST_PUSH_ORIGINS", ()))
+
+
+def _test_endpoint(text: str) -> Endpoint | None:
+    """The endpoint, when its origin is exactly one of :func:`listed_origins`."""
+    origins = listed_origins()
+    if not origins:
+        return None
+    parts = urlsplit(text)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    host = parts.hostname or ""
+    if scheme not in testmode.DEFAULT_PORTS or not host or "@" in parts.netloc:
+        return None
+    port = testmode.DEFAULT_PORTS[scheme] if port is None else port
+    if testmode.key(scheme, host, port) not in origins:
+        return None
+    literal = _ip(host)
+    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    return Endpoint(literal.compressed if literal else host, path, scheme, port, test=True)
 
 
 def parse_endpoint(text: object) -> Endpoint:
     """Checks the form of an endpoint, and the address when the host is one. The name of a
-    host is resolved later (:func:`resolve_public`). The refusal never repeats the URL."""
+    host is resolved later (:func:`resolve`). The refusal never repeats the URL."""
     if (
         not isinstance(text, str)
         or len(text.encode("utf-8")) > ENDPOINT_MAX
@@ -161,6 +214,9 @@ def parse_endpoint(text: object) -> Endpoint:
         or "\\" in text
     ):
         raise Refused("not a URL")
+    listed = _test_endpoint(text)
+    if listed is not None:
+        return listed
     parts = urlsplit(text)
     if parts.scheme.lower() != "https":
         raise Refused("not https")
@@ -276,6 +332,25 @@ def resolve_public(host: str, using: Resolver | None = None) -> Address:
     return first
 
 
+def resolve(endpoint: Endpoint, using: Resolver | None = None) -> Address:
+    """The address to connect to for ``endpoint``: :func:`resolve_public` of its host, or,
+    for an endpoint of ``RELAY_TEST_PUSH_ORIGINS``, the first address its name gives,
+    private or not (the test network's push server)."""
+    if not endpoint.test:
+        return resolve_public(endpoint.host, using)
+    literal = _ip(endpoint.host)
+    if literal is not None:
+        return literal
+    try:
+        found = (using or registration_resolver).lookup(endpoint.host)
+    except (FutureTimeout, OSError, UnicodeError):
+        raise Unresolved from None
+    addresses = [_ip(str(text).split("%")[0]) for text in found]
+    if not addresses or addresses[0] is None:
+        raise Unresolved
+    return addresses[0]
+
+
 # --- Encryption (RFC 8291) and VAPID (RFC 8292) --------------------------------------------
 
 
@@ -387,7 +462,7 @@ def authorization(vapid: Vapid, endpoint: Endpoint, now: float | None = None) ->
 def headers(vapid: Vapid, endpoint: Endpoint) -> dict[str, str]:
     """The headers of a push message (RFC 8030 section 5, RFC 8291 section 4)."""
     return {
-        "host": endpoint.netloc,
+        "host": endpoint.authority,
         "ttl": str(TTL),
         "urgency": URGENCY,
         "topic": TOPIC,
@@ -446,9 +521,30 @@ def _peer(stream: httpcore.NetworkStream) -> Address | None:
     return _ip(str(name[0]).split("%")[0]) if name else None
 
 
+# The one address and port of a test push server the current wake-up may connect to, set by
+# :func:`connecting_to` around the exchange with an endpoint of RELAY_TEST_PUSH_ORIGINS.
+_test_target: ContextVar[tuple[Address, int] | None] = ContextVar("test_target", default=None)
+
+
+@contextmanager
+def connecting_to(endpoint: Endpoint, address: Address) -> Iterator[None]:
+    """Within it, :class:`PublicBackend` may also connect to ``address`` on the endpoint's
+    port, when the endpoint is of ``RELAY_TEST_PUSH_ORIGINS``; otherwise it changes
+    nothing."""
+    if not endpoint.test:
+        yield
+        return
+    token = _test_target.set((address, endpoint.port))
+    try:
+        yield
+    finally:
+        _test_target.reset(token)
+
+
 class PublicBackend(httpcore.NetworkBackend):
     """Connects to a public address on port 443 only, never to a name, and checks the
-    address of the socket once connected."""
+    address of the socket once connected. Within :func:`connecting_to` for an endpoint of
+    ``RELAY_TEST_PUSH_ORIGINS``, also to the one address and port it names."""
 
     def __init__(self, inner: httpcore.NetworkBackend | None = None) -> None:
         self._inner = inner or httpcore.SyncBackend()
@@ -462,7 +558,9 @@ class PublicBackend(httpcore.NetworkBackend):
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.NetworkStream:
         address = _ip(host)
-        if address is None or not is_public(address) or port != PORT:
+        if address is None or not (
+            (is_public(address) and port == PORT) or _test_target.get() == (address, port)
+        ):
             raise httpcore.ConnectError("refused: not a public address on port 443")
         deadline = clock() + DEADLINE
         stream = self._inner.connect_tcp(host, port, timeout, local_address, socket_options)

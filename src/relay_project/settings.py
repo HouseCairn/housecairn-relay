@@ -40,12 +40,20 @@
   ``RELAY_GATEWAY_WAKES_PER_TOKEN`` (12 an hour per push token).
 - ``RELAY_PROXIES``: the number of reverse proxies in front of the relay, so that the address
   of a client is read from ``X-Forwarded-For`` (0 by default: the address of the connection).
+- Tests only (``housecairn_relay/testmode.py``): ``RELAY_TEST_MODE`` (``false`` by default)
+  and ``RELAY_TEST_PUSH_ORIGINS`` (exact origins ``scheme://host:port`` of push servers of a
+  test network, reached over HTTP, on their port and at private addresses). The relay refuses
+  to start with the origins and without the test mode, or with the test mode and a setting of
+  production (push credentials, a gateway, ``RELAY_PROXIES``).
 """
 
 import secrets
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
+
+from housecairn_relay import testmode
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -113,6 +121,17 @@ RELAY_UNIFIEDPUSH_THREADS = env.int("RELAY_UNIFIEDPUSH_THREADS", default=8)
 RELAY_UNIFIEDPUSH_PER_HOST = env.int("RELAY_UNIFIEDPUSH_PER_HOST", default=2)
 RELAY_GATEWAY_WAKES_PER_RELAY = env.int("RELAY_GATEWAY_WAKES_PER_RELAY", default=3600)
 RELAY_GATEWAY_WAKES_PER_TOKEN = env.int("RELAY_GATEWAY_WAKES_PER_TOKEN", default=12)
+RELAY_PROXIES = env.int("RELAY_PROXIES", default=0)
+
+# Tests only: never true on a relay others use (housecairn_relay/testmode.py).
+RELAY_TEST_MODE = env.bool("RELAY_TEST_MODE", default=False)
+try:
+    RELAY_TEST_PUSH_ORIGINS = testmode.read_origins(env.str("RELAY_TEST_PUSH_ORIGINS", default=""))
+except ValueError as exc:
+    raise ImproperlyConfigured(str(exc)) from None
+_refused = testmode.refusal(RELAY_TEST_MODE, RELAY_TEST_PUSH_ORIGINS, globals())
+if _refused:
+    raise ImproperlyConfigured(_refused)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 USE_TZ = True
@@ -131,7 +150,7 @@ REST_FRAMEWORK = {
     "UNAUTHENTICATED_USER": None,
     "UNAUTHENTICATED_TOKEN": None,
     # Read by DRF's get_ident() for the address of a client (throttling.py).
-    "NUM_PROXIES": env.int("RELAY_PROXIES", default=0),
+    "NUM_PROXIES": RELAY_PROXIES,
 }
 
 SECURE_CONTENT_TYPE_NOSNIFF = True

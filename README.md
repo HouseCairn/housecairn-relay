@@ -71,7 +71,8 @@ from `main`, with the tags `edge` and `sha-<commit>`: see
   deleted; tokens and endpoints are never logged. With `RELAY_MODE=gateway` the same project
   is a push gateway for APNs and FCM: `POST /v1/wake {"platform", "token", "sandbox"}`,
   nothing stored, limits per address of a relay and per push token. Tested against fake
-  servers only, not yet against the real APNs, FCM and UnifiedPush servers.
+  servers, and UnifiedPush also against a ntfy server in a container, in the CI's test mode
+  (`RELAY_TEST_MODE`, never on a relay others use); not yet against the real APNs and FCM.
 
 Not there yet: entitlements and the store notifications.
 
@@ -96,8 +97,8 @@ Settings are environment variables: `DATABASE_URL` (SQLite in `data/` by default
 `ALLOWED_HOSTS`, `DEBUG`, `RELAY_FILES_DIR` (`data/files` by default), the limits
 (`RELAY_SPACE_BYTES` and the others), `RELAY_PROXIES`, the push credentials
 (`RELAY_APNS_*`, `RELAY_FCM_SERVICE_ACCOUNT_FILE`), `RELAY_PUSH_GATEWAY`, the VAPID key of
-UnifiedPush (`RELAY_VAPID_KEY_FILE`, `RELAY_VAPID_SUBJECT`) and `RELAY_MODE`;
-see `src/relay_project/settings.py`.
+UnifiedPush (`RELAY_VAPID_KEY_FILE`, `RELAY_VAPID_SUBJECT`) and `RELAY_MODE`, and for tests
+only `RELAY_TEST_MODE` and `RELAY_TEST_PUSH_ORIGINS`; see `src/relay_project/settings.py`.
 Run `uv run python manage.py prune_relay` once a day; the container image does it by itself.
 
 To run the relay in a container (one image, amd64 and arm64, one volume `/data`), see

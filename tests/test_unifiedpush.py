@@ -1308,3 +1308,231 @@ def test_names_that_never_resolve_do_not_fail_the_others(
     finally:
         release.set()
         push._cache.clear()
+
+
+# --- The test mode: the push server of a test network (testmode.py) ------------------------
+
+LAB_HOST = "ntfy"
+LAB_ORIGIN = "http://ntfy:80"
+LAB_ENDPOINT = f"http://{LAB_HOST}/{SECRET}?up=1"
+# The address Docker gives the ntfy container of a test network, and another container's.
+LAB_ADDRESS = _v4(172, 18, 0, 2)
+LAB_OTHER = _v4(172, 18, 0, 3)
+
+
+@pytest.fixture
+def lab(settings: Any, dns: FakeDns) -> FakeDns:
+    """RELAY_TEST_MODE on, with the one origin of the test network's ntfy server."""
+    settings.RELAY_TEST_MODE = True
+    settings.RELAY_TEST_PUSH_ORIGINS = (LAB_ORIGIN,)
+    dns.table[LAB_HOST] = [LAB_ADDRESS]
+    dns.table["other"] = [LAB_OTHER]
+    dns.table["relay"] = [LAB_OTHER]
+    return dns
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        (LAB_ENDPOINT, f"/{SECRET}?up=1"),
+        (f"HTTP://NTFY:80/{SECRET}", f"/{SECRET}"),
+        ("http://ntfy:80", "/"),
+    ],
+)
+def test_an_endpoint_of_a_listed_origin_is_taken(lab: FakeDns, text: str, path: str) -> None:
+    endpoint = webpush.parse_endpoint(text)
+    assert (endpoint.host, endpoint.path, endpoint.scheme, endpoint.port) == (
+        LAB_HOST,
+        path,
+        "http",
+        80,
+    )
+    assert endpoint.test
+    assert SECRET not in repr(endpoint)
+    assert webpush.resolve(endpoint) == ipaddress.ip_address(LAB_ADDRESS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"http://ntfy:8080/{SECRET}",  # another port of the same host
+        f"https://ntfy/{SECRET}",  # another scheme
+        f"https://ntfy:80/{SECRET}",
+        f"http://other/{SECRET}",  # another host of the test network
+        f"http://other:80/{SECRET}",
+        f"http://relay:8000/{SECRET}",
+        f"http://{LAB_ADDRESS}/{SECRET}",  # the server's own address: not the origin listed
+        f"http://{LAB_ADDRESS}:80/{SECRET}",
+        f"http://ntfy.example.net/{SECRET}",
+        f"http://user@ntfy/{SECRET}",
+        f"http://ntfy/{SECRET}#fragment",
+        f"http://ntfy:0/{SECRET}",
+        f"http://ntfy:99999/{SECRET}",
+        f"http://{HOST}/{SECRET}",  # a public host, over HTTP
+        *(f"https://[{a}]/x" if ":" in a else f"https://{a}/x" for a in FORBIDDEN.values()),
+    ],
+)
+def test_an_origin_not_listed_is_still_refused(lab: FakeDns, text: str) -> None:
+    with pytest.raises(webpush.Refused) as refused:
+        webpush.parse_endpoint(text)
+    assert SECRET not in str(refused.value)
+
+
+def test_a_listed_name_without_answer_is_unresolved(lab: FakeDns) -> None:
+    """A name of the list is resolved before each wake-up, as any other: no answer, an
+    empty one or one that is not an address keeps the target and connects nowhere."""
+    endpoint = webpush.parse_endpoint(LAB_ENDPOINT)
+    for answer in (None, [], ["not-an-address"]):
+        if answer is None:
+            del lab.table[LAB_HOST]
+        else:
+            lab.table[LAB_HOST] = answer
+        with pytest.raises(webpush.Unresolved):
+            webpush.resolve(endpoint)
+    # An address of the list is not resolved at all.
+    lab.asked.clear()
+    literal = webpush.Endpoint(LAB_ADDRESS, "/x", "http", 80, test=True)
+    assert webpush.resolve(literal) == ipaddress.ip_address(LAB_ADDRESS)
+    assert lab.asked == []
+
+
+def test_a_name_not_listed_that_resolves_inside_is_still_refused(lab: FakeDns) -> None:
+    """The setting opens the origins listed, not the private addresses: a public-looking
+    name that resolves into the test network is vetted as without it."""
+    lab.table[HOST] = [LAB_ADDRESS]
+    with pytest.raises(webpush.Refused):
+        webpush.resolve(webpush.parse_endpoint(ENDPOINT))
+
+
+def test_the_origins_are_ignored_without_the_test_mode(lab: FakeDns, settings: Any) -> None:
+    settings.RELAY_TEST_MODE = False
+    with pytest.raises(webpush.Refused):
+        webpush.parse_endpoint(LAB_ENDPOINT)
+
+
+def test_a_phone_registers_an_endpoint_of_the_test_network(client: APIClient, lab: FakeDns) -> None:
+    admin, _ = _space(client)
+    _register(admin, PhoneKeys().subscription(LAB_ENDPOINT))
+    assert PushToken.objects.get().token == LAB_ENDPOINT
+    for refused in (f"http://other:80/{SECRET}", f"http://ntfy:8080/{SECRET}"):
+        answer = _register(admin, PhoneKeys().subscription(refused), status=400)
+        assert push.NOT_PUBLIC in answer.content.decode()
+        assert SECRET not in answer.content.decode()
+    lab.table[HOST] = [LAB_OTHER]
+    _register(admin, PhoneKeys().subscription(), status=400)
+    assert PushToken.objects.get().token == LAB_ENDPOINT
+
+
+@pytest.mark.parametrize(
+    ("origin", "endpoint", "url", "host"),
+    [
+        (LAB_ORIGIN, LAB_ENDPOINT, f"http://{LAB_ADDRESS}/{SECRET}?up=1", "ntfy"),
+        (
+            "http://ntfy:8080",
+            f"http://ntfy:8080/{SECRET}",
+            f"http://{LAB_ADDRESS}:8080/{SECRET}",
+            "ntfy:8080",
+        ),
+    ],
+)
+def test_a_batch_wakes_the_test_network_push_server(
+    client: APIClient,
+    settings: Any,
+    lab: FakeDns,
+    server: FakePush,
+    vapid: webpush.Vapid,
+    django_capture_on_commit_callbacks: Any,
+    origin: str,
+    endpoint: str,
+    url: str,
+    host: str,
+) -> None:
+    settings.RELAY_TEST_PUSH_ORIGINS = (origin,)
+    admin, member = _space(client)
+    phone = PhoneKeys()
+    _register(admin, phone.subscription(endpoint))
+    _batch(member, 1, django_capture_on_commit_callbacks)
+    [sent] = server.seen
+    assert str(sent.url) == url
+    assert sent.headers["host"] == host
+    # The same message as to a public push server: empty, encrypted for the phone.
+    assert len(sent.content) == 103
+    assert phone.open(sent.content) == b""
+    fields = dict(
+        part.strip().split("=", 1) for part in sent.headers["authorization"][6:].split(",")
+    )
+    public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), _unb64(fields["k"]))
+    jwt.decode(fields["t"], public, algorithms=["ES256"], audience=f"http://{host}")
+
+
+def test_the_test_network_gets_no_redirection_and_the_same_limits(
+    client: APIClient,
+    settings: Any,
+    lab: FakeDns,
+    server: FakePush,
+    vapid: webpush.Vapid,
+    django_capture_on_commit_callbacks: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    admin, member = _space(client)
+    _register(admin, PhoneKeys().subscription(LAB_ENDPOINT))
+    server.answer = lambda _r: httpx.Response(307, headers={"location": "http://other/"})
+    _batch(member, 1, django_capture_on_commit_callbacks)
+    assert len(server.seen) == 1  # not followed
+    assert PushToken.objects.exists()
+    server.answer = lambda _r: httpx.Response(201)
+    for limit in ("RELAY_UNIFIEDPUSH_WAKES_PER_HOST", "RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS"):
+        setattr(settings, limit, 0)
+        PushToken.objects.update(last_wake=None)
+        WakeSent.objects.all().delete()
+        with caplog.at_level(logging.WARNING):
+            _batch(member, 2 if limit.endswith("HOST") else 3, django_capture_on_commit_callbacks)
+        setattr(settings, limit, 1200)
+    assert len(server.seen) == 1  # neither limit let a wake-up through
+    assert "UnifiedPush wake-ups to ntfy are over the limit of the host." in caplog.text
+    assert "UnifiedPush wake-ups to ntfy are over the limit of the address." in caplog.text
+    assert SECRET not in caplog.text
+
+
+def _lab_endpoint() -> webpush.Endpoint:
+    return webpush.Endpoint(LAB_HOST, "/x", "http", 80, test=True)
+
+
+def test_the_transport_reaches_the_test_server_only_within_its_wake_up(lab: FakeDns) -> None:
+    address = ipaddress.ip_address(LAB_ADDRESS)
+    backend = FakeBackend(peer=LAB_ADDRESS)
+    public = webpush.PublicBackend(backend)
+    with pytest.raises(httpcore.ConnectError):  # outside a wake-up of the endpoint
+        public.connect_tcp(LAB_ADDRESS, 80)
+    with webpush.connecting_to(_lab_endpoint(), address):
+        public.connect_tcp(LAB_ADDRESS, 80).close()
+        for other in ((LAB_ADDRESS, 81), (LAB_OTHER, 80), ("127.0.0.1", 80), (LAB_ADDRESS, 443)):
+            with pytest.raises(httpcore.ConnectError):
+                public.connect_tcp(*other)
+    with pytest.raises(httpcore.ConnectError):  # and no longer after it
+        public.connect_tcp(LAB_ADDRESS, 80)
+    # An endpoint vetted as public opens nothing more.
+    with (
+        webpush.connecting_to(webpush.Endpoint(HOST, "/x"), address),
+        pytest.raises(httpcore.ConnectError),
+    ):
+        public.connect_tcp(LAB_ADDRESS, 443)
+    assert backend.connected == [(LAB_ADDRESS, 80)]
+
+
+def test_the_transport_checks_the_socket_of_the_test_server(lab: FakeDns) -> None:
+    address = ipaddress.ip_address(LAB_ADDRESS)
+    backend = FakeBackend(peer=LAB_OTHER)
+    with (
+        webpush.connecting_to(_lab_endpoint(), address),
+        _client(backend) as client,
+        pytest.raises(httpx.ConnectError),
+    ):
+        client.post(f"http://{LAB_ADDRESS}/x", content=b"x")
+    assert backend.streams[0].closed
+    backend = FakeBackend(peer=LAB_ADDRESS)
+    with webpush.connecting_to(_lab_endpoint(), address), _client(backend) as client:
+        answer = client.post(f"http://{LAB_ADDRESS}/x", content=b"x", headers={"host": "ntfy"})
+    assert answer.status_code == 201
+    assert backend.connected == [(LAB_ADDRESS, 80)]
+    assert backend.streams[0].server_hostname is None  # plain HTTP: no TLS
