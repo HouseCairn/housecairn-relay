@@ -112,6 +112,8 @@ the settings.
 | `RELAY_MODE` | `relay` | `relay`, or `gateway` to run a push gateway. |
 | `RELAY_GATEWAY_WAKES_PER_RELAY` | `3600` | In gateway mode: wake-ups an hour per relay address. |
 | `RELAY_GATEWAY_WAKES_PER_TOKEN` | `12` | In gateway mode: wake-ups an hour per push token. |
+| `RELAY_TEST_MODE` | `false` | Tests only, never on a relay others use (see [Test mode](#test-mode-ntfy-in-a-test-network)). |
+| `RELAY_TEST_PUSH_ORIGINS` | empty | Tests only: origins `scheme://host:port` of push servers of a test network, reached over HTTP at private addresses. Refused without `RELAY_TEST_MODE=true`. |
 
 The limits are announced to the phones by `GET /v1/info`.
 
@@ -171,7 +173,8 @@ The same image runs a push gateway with `RELAY_MODE=gateway` and the credentials
 serves only `GET /v1/info` and `POST /v1/wake`, stores nothing, and limits each relay by its
 address (`RELAY_GATEWAY_WAKES_PER_RELAY`) and each push token
 (`RELAY_GATEWAY_WAKES_PER_TOKEN`). A gateway wakes APNs and FCM only. Push has been tested
-against fake servers only, not yet against the real APNs, FCM and UnifiedPush servers.
+against fake servers, and UnifiedPush also against a ntfy server in a container (the
+[test mode](#test-mode-ntfy-in-a-test-network)); not yet against the real APNs and FCM.
 
 ### UnifiedPush
 
@@ -219,6 +222,63 @@ log shows `are over the limit of the host`, raise it. A separate setting,
 address`), applies to one resolved address: a phone cannot go around the limit per host with
 names that all lead to one address. A device refused by either limit is not woken again before
 `RELAY_WAKE_INTERVAL` has passed.
+
+### Test mode: ntfy in a test network
+
+**For a test network only, never for a relay others use.** A continuous integration that
+proves a real wake-up runs a ntfy server next to the relay, on plain HTTP, at a private
+address of the Docker network: the relay refuses such an endpoint, unless its origin is
+named, exactly, in `RELAY_TEST_PUSH_ORIGINS` and `RELAY_TEST_MODE=true` is set. A named
+origin is trusted wholly: a phone could make the relay send requests to it, over HTTP and
+without any check of its address. The relay refuses to start with the origins and without
+the test mode, or with the test mode and a setting of production (push credentials, a push
+gateway, the gateway mode, `RELAY_PROXIES`); `check --deploy` fails, and the log warns at
+each start. [UnifiedPush wake-ups](unifiedpush.md#test-mode-the-push-server-of-a-test-network)
+says what stays checked.
+
+A complete test network, `compose.test.yaml`:
+
+```yaml
+# A test network only: never a relay others use.
+services:
+  ntfy:
+    image: binwiederhier/ntfy:v2.38.3@sha256:874299b207a9815e7a0cf551b3a094241db7604fa2d274bbd86f569154b6ea51
+    command: ["serve", "--base-url", "http://ntfy"]
+    ports: ["127.0.0.1:8080:80"]  # for the distributor of an emulator, if it runs outside
+  relay:
+    image: ghcr.io/housecairn/housecairn-relay:edge@sha256:<digest>
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      ALLOWED_HOSTS: localhost
+      RELAY_VAPID_KEY_FILE: /run/secrets/vapid.pem
+      RELAY_TEST_MODE: "true"
+      RELAY_TEST_PUSH_ORIGINS: http://ntfy:80
+    volumes:
+      - relay-data:/data
+      - ./vapid.pem:/run/secrets/vapid.pem:ro
+    depends_on: [ntfy]
+
+volumes:
+  relay-data:
+```
+
+```sh
+docker run --rm ghcr.io/housecairn/housecairn-relay:edge@sha256:<digest> \
+  manage vapid_key > vapid.pem
+chmod 444 vapid.pem  # a throwaway key of the test network
+docker compose -f compose.test.yaml up -d
+docker compose -f compose.test.yaml logs relay | grep 'TEST MODE'
+```
+
+ntfy gives a distributor endpoints built from its `--base-url`: `http://ntfy/up<random>?up=1`,
+whose origin is `http://ntfy:80`. List the origin exactly as it appears in those endpoints,
+and make it lead, from the relay, to the ntfy container (here, the service name on the
+Compose network). An endpoint of any other origin is vetted as on a relay in production.
+`.github/scripts/image-unifiedpush.sh` does the same with `docker run`, and checks the
+wake-up a subscriber of the topic receives.
 
 ## Update
 

@@ -205,8 +205,21 @@ def migrate() -> None:
         raise SystemExit(f"housecairn-relay: migrations failed (exit code {result.returncode}).")
 
 
+def check_settings() -> None:
+    """Reads the settings once before anything starts: settings the relay refuses (the test
+    mode with production settings, housecairn_relay/testmode.py) stop the container here,
+    with their reason on one line."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    try:
+        from relay_project import settings  # noqa: F401 -- read for its checks only
+    except ImproperlyConfigured as exc:
+        raise SystemExit(f"housecairn-relay: refused to start: {exc}") from None
+
+
 def command_run() -> int:
     prepare_environment()
+    check_settings()
     migrate()
     supervisor = Supervisor(
         [("application server", web_command()), ("retention loop", prune_command())]

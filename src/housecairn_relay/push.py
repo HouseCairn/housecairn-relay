@@ -160,7 +160,7 @@ def vet(target: Target) -> None:
     if target.platform != "unifiedpush":
         return
     try:
-        webpush.resolve_public(webpush.parse_endpoint(target.token).host)
+        webpush.resolve(webpush.parse_endpoint(target.token))
     except webpush.Refused:
         raise Rejected(NOT_PUBLIC) from None
     except webpush.Unresolved:
@@ -346,7 +346,7 @@ class UnifiedPush:
     def wake(self, target: Target) -> None:
         try:
             endpoint = webpush.parse_endpoint(target.token)
-            address = webpush.resolve_public(endpoint.host, webpush.wake_resolver)
+            address = webpush.resolve(endpoint, webpush.wake_resolver)
         except webpush.Refused:
             raise Gone from None
         except webpush.Unresolved:
@@ -364,13 +364,16 @@ class UnifiedPush:
                     "UnifiedPush wake-ups to %s are over the limit of the address.", endpoint.host
                 )
                 return
-            with self._client.stream(
-                "POST",
-                endpoint.url_at(address),
-                content=body,
-                headers=webpush.headers(self.vapid, endpoint),
-                extensions=extensions,
-            ) as answer:  # the body of the answer is never read
+            with (
+                webpush.connecting_to(endpoint, address),
+                self._client.stream(
+                    "POST",
+                    endpoint.url_at(address),
+                    content=body,
+                    headers=webpush.headers(self.vapid, endpoint),
+                    extensions=extensions,
+                ) as answer,
+            ):  # the body of the answer is never read
                 status = answer.status_code
         finally:
             _addresses.give(address.compressed)
