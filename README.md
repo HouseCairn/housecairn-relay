@@ -114,7 +114,8 @@ only `RELAY_TEST_MODE` and `RELAY_TEST_PUSH_ORIGINS`; see `src/relay_project/set
 Run `uv run python manage.py prune_relay` once a day; the container image does it by itself.
 
 To run the relay in a container (one image, amd64 and arm64, one volume `/data`), see
-[Self-hosting the relay](docs/self-hosting.md).
+[Self-hosting the relay](docs/self-hosting.md). To run a relay or a push gateway with Coolify,
+see [Deploy with Coolify](docs/coolify.md).
 
 ## Related
 

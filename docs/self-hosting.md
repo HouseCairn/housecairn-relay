@@ -12,6 +12,9 @@ of the mobile repository; the image follows the one of the
 `main` only, with the tags `edge` and `sha-<commit>`; pin it by digest
 (`ghcr.io/housecairn/housecairn-relay:edge@sha256:...`).
 
+With Coolify, use the Compose files of `deploy/coolify/`, for a relay and for a push gateway:
+see [Deploy with Coolify](coolify.md).
+
 ## Run it
 
 ```sh

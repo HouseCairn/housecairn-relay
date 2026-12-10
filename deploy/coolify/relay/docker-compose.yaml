@@ -30,7 +30,7 @@ services:
       - ALLOWED_HOSTS=${SERVICE_FQDN_RELAY}
       # Coolify's proxy (Traefik) appends the address of the client to X-Forwarded-For:
       # one proxy. Raise it only for another proxy in front that appends too
-      # (docs/coolify.md#client-addresses).
+      # (docs/coolify.md#coolifys-proxy).
       - RELAY_PROXIES=${RELAY_PROXIES:-1}
       - DEBUG=false
       - RELAY_MODE=relay
