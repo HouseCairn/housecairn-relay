@@ -4,11 +4,24 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
+from typing import Any
 
 import pytest
 from rest_framework.test import APIClient
 
 from conftest import ADMIN, LOG, MEMBER, SPACE, b64, create_space, envelope, token_for
+from stores import (
+    ORIGINAL,
+    Authority,
+    google_purchase,
+    notification,
+    now,
+    purchase_token,
+    renewal,
+    rtdn,
+    transaction,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -63,3 +76,56 @@ def test_nothing_secret_or_sent_is_logged(
     for value in secrets:
         assert value not in text
         assert value[:16] not in text
+
+
+def test_no_purchase_jws_or_store_token_is_logged(
+    space_admin: APIClient,
+    apple_api: Any,
+    play: Any,
+    authority: Any,
+    client: APIClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The subscription (protocol section 3.5): a signed transaction, a notification, a
+    purchase token and an OIDC token of Pub/Sub never reach a log, refusals and store
+    failures included."""
+    caplog.set_level(logging.DEBUG)
+    tx = transaction()
+    apple_api.statuses[ORIGINAL] = (1, tx, renewal())
+    jws = authority.sign(tx)
+    entitlement = f"/v1/spaces/{b64(SPACE)}/entitlement"
+    assert (
+        space_admin.post(entitlement, {"store": "apple", "jws": jws}, format="json").status_code
+        == 200
+    )
+    forged = Authority("Impostor").sign(tx)
+    space_admin.post(entitlement, {"store": "apple", "jws": forged}, format="json")
+    signed = notification(authority, "EXPIRED", tx, status=2, signed=now() + timedelta(seconds=5))
+    client.post("/v1/stores/apple", {"signedPayload": signed}, format="json")
+    client.post("/v1/stores/apple", {"signedPayload": signed[::-1]}, format="json")
+    token = purchase_token()
+    play.purchases[token] = (200, google_purchase())
+    space_admin.post(
+        entitlement, {"store": "google", "product": "familysync", "token": token}, format="json"
+    )
+    unknown = purchase_token()
+    space_admin.post(
+        entitlement, {"store": "google", "product": "familysync", "token": unknown}, format="json"
+    )
+    oidc = play.oidc_token()
+    client.post(
+        "/v1/stores/google", rtdn(token, 12), format="json", HTTP_AUTHORIZATION="Bearer " + oidc
+    )
+    bad = play.oidc_token(audience="https://other.example.com")
+    client.post(
+        "/v1/stores/google", rtdn(token, 12), format="json", HTTP_AUTHORIZATION="Bearer " + bad
+    )
+
+    text = "\n".join(
+        f"{r.getMessage()} {r.args!r} {getattr(r, 'request', '')!r}" for r in caplog.records
+    )
+    assert caplog.records, "the refusals above are logged by Django"
+    for value in (jws, forged, signed, token, unknown, oidc, bad, ORIGINAL):
+        for part in {value, value[:16], value[-16:], *value.split(".")}:
+            if len(part) >= 8:
+                assert part not in text

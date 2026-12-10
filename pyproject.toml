@@ -32,6 +32,10 @@ dependencies = [
   # The application server of the container image, as in the web application
   # (relay_project/entrypoint.py).
   "gunicorn>=23",
+  # The subscription (housecairn_relay/entitlement/): Apple's own library verifies App Store
+  # transactions and notifications (chain to Apple's root, bundle, environment) and calls
+  # the App Store Server API. Used only with RELAY_REQUIRE_ENTITLEMENT=true.
+  "app-store-server-library>=3.1",
 ]
 
 [project.optional-dependencies]
@@ -63,7 +67,10 @@ default-groups = ["dev"]
 line-length = 100
 target-version = "py313"
 src = ["src", "tests"]
-extend-exclude = ["src/housecairn_relay/migrations/*"]
+extend-exclude = [
+  "src/housecairn_relay/migrations/*",
+  "src/housecairn_relay/entitlement/migrations/*",
+]
 
 [tool.ruff.lint]
 select = [
@@ -90,7 +97,7 @@ module = ["environ.*", "nacl.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["housecairn_relay.migrations.*"]
+module = ["housecairn_relay.migrations.*", "housecairn_relay.entitlement.migrations.*"]
 ignore_errors = true
 
 [tool.django-stubs]

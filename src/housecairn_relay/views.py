@@ -29,6 +29,7 @@ from .auth import (
     hash_token,
     new_token,
 )
+from .entitlement import access
 from .errors import error
 from .membership import RECORD_BYTES, Forbidden, is_epoch
 from .models import (
@@ -202,7 +203,7 @@ class InfoView(PublicView):
         info: dict[str, Any] = {
             "protocols": [1],
             "features": [],
-            "entitlement_required": False,
+            "entitlement_required": access.required(),
             "push": push.announced(),
             "limits": {**LIMITS, **limits.announced()},
         }
@@ -350,7 +351,6 @@ class HeadView(SpaceScopedView):
         if space is None:
             return error(403, "The token is not one of this space.")
         latest = retention.served(space)
-        # Entitlements are not served yet: empty.
         return Response(
             {
                 "pos": space.pos,
@@ -359,7 +359,7 @@ class HeadView(SpaceScopedView):
                 "snapshot_covers": latest.covers if latest else 0,
                 "oldest_pos": space.oldest_pos,
                 "usage": {"bytes": usage(space), "limit": limits.space_bytes()},
-                "entitlement": {},
+                "entitlement": access.head(space),
             }
         )
 

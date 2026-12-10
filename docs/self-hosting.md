@@ -59,10 +59,12 @@ later); `docker ps` shows `healthy` once it answers.
 
 ### Retention
 
-The retention of the protocol (section 3.3), the temporary files of interrupted uploads and
-the expired invitations are removed by `prune_relay`. The container runs it at start, then
-once a day: no cron of the host is needed. Its result is in the log:
-`Dropped 0 snapshots, 0 batches, 0 interrupted uploads and 0 expired invitations.` A failed run
+The retention of the protocol (section 3.3), the temporary files of interrupted uploads, the
+expired invitations and, on a relay that requires a subscription, the spaces past their
+read-only period ([subscription](subscription.md)) are removed by `prune_relay`. The container
+runs it at start, then once a day: no cron of the host is needed. Its result is in the log:
+`Dropped 0 snapshots, 0 batches, 0 interrupted uploads, 0 expired invitations and 0 spaces
+without a subscription.` A failed run
 is logged and tried again the next day. To run it by hand:
 
 ```sh
@@ -112,10 +114,23 @@ the settings.
 | `RELAY_MODE` | `relay` | `relay`, or `gateway` to run a push gateway. |
 | `RELAY_GATEWAY_WAKES_PER_RELAY` | `3600` | In gateway mode: wake-ups an hour per relay address. |
 | `RELAY_GATEWAY_WAKES_PER_TOKEN` | `12` | In gateway mode: wake-ups an hour per push token. |
+| `RELAY_REQUIRE_ENTITLEMENT` | `false` | The hosted relay only: a space needs a subscription to upload (see [Subscription](subscription.md)). Leave it off on your own relay. |
+| `RELAY_APPLE_KEY_FILE`, `RELAY_APPLE_KEY_ID`, `RELAY_APPLE_ISSUER_ID` | empty | App Store Server API key (`.p8` file), its key id and issuer id. |
+| `RELAY_APPLE_BUNDLE_ID` | `app.housecairn.mobile` | Bundle id of the app, checked in every App Store signature. |
+| `RELAY_APPLE_ENVIRONMENT` | `Production` | `Production` or `Sandbox`: purchases of the other environment are refused. |
+| `RELAY_APPLE_APP_ID` | empty | Apple id of the app (a number), required in `Production`. |
+| `RELAY_GOOGLE_SERVICE_ACCOUNT_FILE` | empty | Service account (JSON file) allowed to read the orders of the app in Google Play Console. |
+| `RELAY_GOOGLE_PACKAGE_NAME` | `app.housecairn.mobile` | Package name of the app. |
+| `RELAY_GOOGLE_PUBSUB_AUDIENCE`, `RELAY_GOOGLE_PUBSUB_SERVICE_ACCOUNT` | empty | Audience and service account of the OIDC token of the Pub/Sub push subscription. |
 | `RELAY_TEST_MODE` | `false` | Tests only, never on a relay others use (see [Test mode](#test-mode-ntfy-in-a-test-network)). |
 | `RELAY_TEST_PUSH_ORIGINS` | empty | Tests only: origins `scheme://host:port` of push servers of a test network, reached over HTTP at private addresses. Refused without `RELAY_TEST_MODE=true`. |
 
 The limits are announced to the phones by `GET /v1/info`.
+
+**Nothing to do for the subscription on your own relay.** `RELAY_REQUIRE_ENTITLEMENT` is off
+by default: every space uploads, nothing is ever deleted for want of a purchase, no store is
+called, and the app takes your relay at no cost. The `RELAY_APPLE_*` and `RELAY_GOOGLE_*`
+variables are for the hosted relay ([subscription](subscription.md)).
 
 ## Reverse proxy
 

@@ -74,14 +74,25 @@ from `main`, with the tags `edge` and `sha-<commit>`: see
   servers, and UnifiedPush also against a ntfy server in a container, in the CI's test mode
   (`RELAY_TEST_MODE`, never on a relay others use); not yet against the real APNs and FCM.
 
-Not there yet: entitlements and the store notifications.
+- subscription (section 3.5, entitlement part, ADR 0006 of the mobile repository): off by
+  default (`RELAY_REQUIRE_ENTITLEMENT=false`, no store ever called). On the hosted relay, a
+  phone sends its App Store transaction or Google Play purchase token; the relay verifies it
+  with Apple's App Store Server Library and the App Store Server API, or with the Google
+  Play Developer API (and acknowledges it), and keeps only the store, a SHA-256 of the
+  purchase, the product, the expiry, the state and the date of its last check. App Store
+  Server Notifications V2 and Google's Real-time developer notifications (Pub/Sub push, OIDC
+  token checked) keep the state; a space without an active subscription is read-only, then
+  deleted 30 days after its end by `prune_relay` ([docs/subscription.md](docs/subscription.md)).
+  Tested against signatures of a test authority and fake stores, not yet against the real
+  stores.
 
 ## How it is built
 
 A reusable Django app, `housecairn_relay`, in a small standalone project (`relay_project`):
 Python 3.13, Django 5.2 LTS, Django REST framework, PyNaCl for Ed25519 signatures, httpx
 (with h2) and PyJWT for push wake-ups (with pyca/cryptography, which PyJWT already brings,
-to encrypt a UnifiedPush wake-up), SQLite by default and PostgreSQL as an option. The decisions are in
+to encrypt a UnifiedPush wake-up), Apple's App Store Server Library for App Store purchases,
+SQLite by default and PostgreSQL as an option. The decisions are in
 [ADR 0005](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/adr/0005-relay-server.md)
 of the mobile repository, and what the relay can and cannot see in its
 [threat model](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/threat-model.md).
@@ -97,7 +108,8 @@ Settings are environment variables: `DATABASE_URL` (SQLite in `data/` by default
 `ALLOWED_HOSTS`, `DEBUG`, `RELAY_FILES_DIR` (`data/files` by default), the limits
 (`RELAY_SPACE_BYTES` and the others), `RELAY_PROXIES`, the push credentials
 (`RELAY_APNS_*`, `RELAY_FCM_SERVICE_ACCOUNT_FILE`), `RELAY_PUSH_GATEWAY`, the VAPID key of
-UnifiedPush (`RELAY_VAPID_KEY_FILE`, `RELAY_VAPID_SUBJECT`) and `RELAY_MODE`, and for tests
+UnifiedPush (`RELAY_VAPID_KEY_FILE`, `RELAY_VAPID_SUBJECT`), `RELAY_MODE`, the subscription
+(`RELAY_REQUIRE_ENTITLEMENT`, `RELAY_APPLE_*`, `RELAY_GOOGLE_*`), and for tests
 only `RELAY_TEST_MODE` and `RELAY_TEST_PUSH_ORIGINS`; see `src/relay_project/settings.py`.
 Run `uv run python manage.py prune_relay` once a day; the container image does it by itself.
 

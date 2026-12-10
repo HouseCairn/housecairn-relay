@@ -40,6 +40,10 @@
   ``RELAY_GATEWAY_WAKES_PER_TOKEN`` (12 an hour per push token).
 - ``RELAY_PROXIES``: the number of reverse proxies in front of the relay, so that the address
   of a client is read from ``X-Forwarded-For`` (0 by default: the address of the connection).
+- The subscription (``housecairn_relay/entitlement/config.py``, ``docs/subscription.md``):
+  ``RELAY_REQUIRE_ENTITLEMENT`` (``false`` by default: no store is called), and the
+  ``RELAY_APPLE_*`` and ``RELAY_GOOGLE_*`` credentials of the stores. The relay refuses to
+  start when it requires the subscription without the credentials of one store.
 - Tests only (``housecairn_relay/testmode.py``): ``RELAY_TEST_MODE`` (``false`` by default)
   and ``RELAY_TEST_PUSH_ORIGINS`` (exact origins ``scheme://host:port`` of push servers of a
   test network, reached over HTTP, on their port and at private addresses). The relay refuses
@@ -54,6 +58,7 @@ import environ
 from django.core.exceptions import ImproperlyConfigured
 
 from housecairn_relay import testmode
+from housecairn_relay.entitlement import config as entitlement_config
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -66,6 +71,7 @@ ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1", "[:
 INSTALLED_APPS = [
     "rest_framework",
     "housecairn_relay",
+    "housecairn_relay.entitlement",
 ]
 
 MIDDLEWARE = [
@@ -132,6 +138,25 @@ except ValueError as exc:
 _refused = testmode.refusal(RELAY_TEST_MODE, RELAY_TEST_PUSH_ORIGINS, globals())
 if _refused:
     raise ImproperlyConfigured(_refused)
+
+# The subscription (housecairn_relay/entitlement/config.py): off by default, and then no
+# store is ever called.
+RELAY_REQUIRE_ENTITLEMENT = env.bool("RELAY_REQUIRE_ENTITLEMENT", default=False)
+RELAY_APPLE_KEY_FILE = env.str("RELAY_APPLE_KEY_FILE", default="")
+RELAY_APPLE_KEY_ID = env.str("RELAY_APPLE_KEY_ID", default="")
+RELAY_APPLE_ISSUER_ID = env.str("RELAY_APPLE_ISSUER_ID", default="")
+RELAY_APPLE_BUNDLE_ID = env.str("RELAY_APPLE_BUNDLE_ID", default=entitlement_config.DEFAULT_APP)
+RELAY_APPLE_ENVIRONMENT = env.str("RELAY_APPLE_ENVIRONMENT", default="Production")
+RELAY_APPLE_APP_ID = env.str("RELAY_APPLE_APP_ID", default="")
+RELAY_GOOGLE_SERVICE_ACCOUNT_FILE = env.str("RELAY_GOOGLE_SERVICE_ACCOUNT_FILE", default="")
+RELAY_GOOGLE_PACKAGE_NAME = env.str(
+    "RELAY_GOOGLE_PACKAGE_NAME", default=entitlement_config.DEFAULT_APP
+)
+RELAY_GOOGLE_PUBSUB_AUDIENCE = env.str("RELAY_GOOGLE_PUBSUB_AUDIENCE", default="")
+RELAY_GOOGLE_PUBSUB_SERVICE_ACCOUNT = env.str("RELAY_GOOGLE_PUBSUB_SERVICE_ACCOUNT", default="")
+_refused = entitlement_config.refusal(globals())
+if _refused:
+    raise ImproperlyConfigured(_refused)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 USE_TZ = True
@@ -159,13 +184,16 @@ SECURE_REFERRER_POLICY = "no-referrer"
 # Errors only, with the method and the path: never a header, a body, a token or a key
 # (tests/test_logs.py). httpx logs every request with its URL at INFO, and an APNs URL
 # holds a push token, a UnifiedPush endpoint is one: httpx and the libraries under it stay
-# at WARNING whatever the root level (tests/test_push.py, tests/test_unifiedpush.py).
+# at WARNING whatever the root level (tests/test_push.py, tests/test_unifiedpush.py). So do
+# requests and urllib3, which Apple's library uses: a URL of the App Store Server API holds a
+# transaction id (tests/test_entitlement_logs.py).
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": "WARNING"},
     "loggers": {
-        name: {"level": "WARNING"} for name in ("httpx", "httpcore", "h2", "hpack", "hyperframe")
+        name: {"level": "WARNING"}
+        for name in ("httpx", "httpcore", "h2", "hpack", "hyperframe", "requests", "urllib3")
     },
 }

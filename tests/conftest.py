@@ -9,13 +9,28 @@ import hashlib
 import json
 import secrets
 import struct
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from appstoreserverlibrary.api_client import AppStoreServerAPIClient
 from nacl.public import PrivateKey, PublicKey, SealedBox
 from nacl.signing import SigningKey
 from rest_framework.test import APIClient
+
+from housecairn_relay.entitlement import apple, google
+from stores import (
+    APP_ID,
+    BUNDLE,
+    PUBSUB_ACCOUNT,
+    PUBSUB_AUDIENCE,
+    AppleApi,
+    Authority,
+    GoogleFake,
+    apple_key_file,
+)
 
 VECTORS = json.loads(
     (Path(__file__).parent / "fixtures" / "protocol_vectors_record.json").read_text("utf-8")
@@ -195,3 +210,72 @@ def make_snapshot(covers: int, *, by: Phone | None = None, size: int = 100) -> b
 def make_blob(chunks: int = 1) -> bytes:
     """A blob of section 2.9 of ``chunks`` chunks, random bytes after the magic."""
     return b"HCF1" + secrets.token_bytes(24 + chunks * (65536 + 17))
+
+
+# The subscription (tests/test_entitlement*.py): a relay that requires it, with the fake
+# stores of stores.py.
+ENTITLEMENT = f"/v1/spaces/{b64(SPACE)}/entitlement"
+
+
+@pytest.fixture
+def authority() -> Authority:
+    return Authority()
+
+
+@pytest.fixture
+def apple_api(
+    settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, authority: Authority
+) -> Iterator[AppleApi]:
+    settings.RELAY_REQUIRE_ENTITLEMENT = True
+    settings.RELAY_APPLE_KEY_FILE = str(apple_key_file(tmp_path))
+    settings.RELAY_APPLE_KEY_ID = "ABCDEF1234"
+    settings.RELAY_APPLE_ISSUER_ID = "57246542-96fe-1a63-e053-0824d011072a"
+    settings.RELAY_APPLE_BUNDLE_ID = BUNDLE
+    settings.RELAY_APPLE_ENVIRONMENT = "Production"
+    settings.RELAY_APPLE_APP_ID = str(APP_ID)
+    monkeypatch.setattr(apple, "test_roots", [authority.root_der()])
+    monkeypatch.setattr(apple, "online_checks", False)
+    api = AppleApi(authority)
+
+    def execute(self: AppStoreServerAPIClient, *args: Any) -> Any:
+        return api.execute(*args)
+
+    monkeypatch.setattr(AppStoreServerAPIClient, "_execute_request", execute)
+    apple._cache.clear()
+    yield api
+    apple._cache.clear()
+
+
+@pytest.fixture
+def play(settings: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[GoogleFake]:
+    fake = GoogleFake()
+    settings.RELAY_REQUIRE_ENTITLEMENT = True
+    settings.RELAY_GOOGLE_SERVICE_ACCOUNT_FILE = str(fake.account(tmp_path))
+    settings.RELAY_GOOGLE_PACKAGE_NAME = BUNDLE
+    settings.RELAY_GOOGLE_PUBSUB_AUDIENCE = PUBSUB_AUDIENCE
+    settings.RELAY_GOOGLE_PUBSUB_SERVICE_ACCOUNT = PUBSUB_ACCOUNT
+    monkeypatch.setattr(google, "transport", httpx.MockTransport(fake.handle))
+    google._accounts.clear()
+    google._keys.update({"set": None, "until": 0.0, "fetched": 0.0})
+    yield fake
+    google._accounts.clear()
+    google._keys.update({"set": None, "until": 0.0, "fetched": 0.0})
+
+
+def new_space(client: APIClient) -> tuple[str, APIClient]:
+    """Another space, created by a new phone; its id and a client with its token."""
+    phone, space = Phone(), secrets.token_bytes(16)
+    created = client.post(
+        "/v1/spaces",
+        {"space": b64(space), "genesis": genesis(space, phone, Phone()), "envelopes": []},
+        format="json",
+    )
+    assert created.status_code == 201, created.content
+    return b64(space), login(client, phone, space)
+
+
+@pytest.fixture
+def space_admin(client: APIClient) -> APIClient:
+    """The admin of the space of the vectors, created on the relay."""
+    assert create_space(client).status_code == 201
+    return login(client, ADMIN)

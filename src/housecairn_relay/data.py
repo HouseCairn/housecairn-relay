@@ -18,6 +18,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from . import limits, push, retention, storage
+from .entitlement import access
 from .errors import error
 from .membership import Forbidden, is_epoch
 from .models import Batch, Blob, Snapshot, Space
@@ -114,6 +115,8 @@ class BatchesView(SpaceScopedView):
         space = self.space(request, s)
         if space is None:
             return error(403, NOT_OF_SPACE)
+        if not access.uploads_open(space):  # section 3.5: read only, before any byte
+            return error(402, access.PAYMENT_REQUIRED)
         try:
             data = storage.read_body(request._request, limits.batch_wire_bytes(), "batch")
             header, end = _signed_header(data, BATCH_MAGIC, "batch")
@@ -193,6 +196,8 @@ class SnapshotView(SpaceScopedView):
         space = self.space(request, s)
         if space is None:
             return error(403, NOT_OF_SPACE)
+        if not access.uploads_open(space):  # section 3.5: read only, before any byte
+            return error(402, access.PAYMENT_REQUIRED)
         upload: storage.Upload | None = None
         try:
             upload = storage.receive(request._request, limits.snapshot_bytes(), "snapshot")
@@ -272,6 +277,8 @@ class BlobView(SpaceScopedView):
         space = self.space(request, s)
         if space is None:
             return error(403, NOT_OF_SPACE)
+        if not access.uploads_open(space):  # section 3.5: read only, before any byte
+            return error(402, access.PAYMENT_REQUIRED)
         upload: storage.Upload | None = None
         try:
             raw_id = _blob_id(blob)
