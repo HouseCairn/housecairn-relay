@@ -5,7 +5,8 @@ first of them. Another snapshot goes as soon as a new one arrives (``PUT …/sna
 batches up to the smaller ``covers`` of the two kept, never past ``space.pos``, go 30 days
 after the more recent of the two arrived, never sooner. Run by ``manage.py prune_relay``,
 which also removes the temporary files an interrupted upload left behind and the expired
-invitations of section 3.4."""
+invitations of section 3.4, and, on a relay that requires a subscription, the spaces whose
+read-only period is over (section 3.5, ``entitlement/access.py``)."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from . import limits, storage
+from .entitlement import access
 from .models import Hits, Invite, Snapshot, Space, WakeSent
 from .throttling import DAILY, day_of
 
@@ -32,6 +34,7 @@ class Pruned:
     batches: int = 0
     uploads: int = 0
     invites: int = 0
+    spaces: int = 0
 
 
 def ranked(space: Space) -> QuerySet[Snapshot]:
@@ -86,6 +89,9 @@ def prune(now: datetime | None = None) -> Pruned:
         done = prune_space(space_id, now)
         total.snapshots += done.snapshots
         total.batches += done.batches
+    # Spaces past the read-only period of an ended subscription (entitlement/access.py),
+    # on a relay that requires one.
+    total.spaces = access.purge(now)
     total.uploads = storage.remove_stale_uploads(now - STALE_UPLOAD)
     total.invites, _ = Invite.objects.filter(expires__lte=now).delete()
     # Counts of the rate limits from hours before this one, and daily counts of days before

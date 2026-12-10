@@ -210,7 +210,8 @@ def test_head_of_a_new_space(client: APIClient) -> None:
         "snapshot_covers": 0,
         "oldest_pos": 0,
         "usage": {"bytes": 0, "limit": 2 * 1024**3},
-        "entitlement": {},
+        # A relay that does not require the subscription (the default): section 3.5.
+        "entitlement": {"required": False, "state": "none", "expires": None, "delete_after": None},
     }
 
 

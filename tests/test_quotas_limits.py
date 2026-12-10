@@ -158,7 +158,8 @@ def test_the_command_prunes(client: APIClient) -> None:
     Hits.objects.create(key="x", window=timezone.now() - timedelta(hours=5), count=3)
     call_command("prune_relay", stdout=out)
     assert out.getvalue().strip() == (
-        "Dropped 0 snapshots, 0 batches, 0 interrupted uploads and 0 expired invitations."
+        "Dropped 0 snapshots, 0 batches, 0 interrupted uploads, 0 expired invitations and "
+        "0 spaces without a subscription."
     )
     assert not Hits.objects.exists()
 
