@@ -1,0 +1,140 @@
+# documentation: https://github.com/HouseCairn/housecairn-relay/blob/main/docs/coolify.md
+# slogan: Relay of the Housecairn mobile app: a mailbox for end-to-end encrypted data it cannot read.
+# category: productivity
+# tags: home,house,maintenance,sync,relay,end-to-end-encryption
+# port: 8000
+
+# Compose file of the relay for Coolify (docs/coolify.md). docs/self-hosting.md shows the
+# same container for plain Docker; this file is for Coolify, whose proxy reaches the
+# container over the resource's network:
+#   - no published port, no env_file, no fixed network range, no project name;
+#   - the domain comes from Coolify's generated variables (SERVICE_URL_*,
+#     SERVICE_FQDN_*), set from the resource's Domains;
+#   - every other setting is an environment variable Coolify shows in its interface,
+#     with the default of the image written here;
+#   - the credential files are file mounts Coolify creates empty, filled in its
+#     interface, never in this repository.
+# tests/test_coolify_compose.py checks it against docs/self-hosting.md and the settings.
+
+services:
+  relay:
+    # Published from `main` (no release of the relay yet), pinned by its digest.
+    image: ghcr.io/housecairn/housecairn-relay:edge@sha256:de70a80af247e51c46661fad4333efdd2671704a9122c52727fc0864a0c13794
+    # The digest cannot move: pull only when the image is missing. With a moving tag
+    # (`edge`) instead, set `always`, or Coolify keeps the image it already has.
+    pull_policy: missing
+    restart: unless-stopped
+    environment:
+      # Coolify routes the domain set in Domains to port 8000 of this service.
+      - SERVICE_URL_RELAY_8000
+      - ALLOWED_HOSTS=${SERVICE_FQDN_RELAY}
+      # Coolify's proxy (Traefik) appends the address of the client to X-Forwarded-For:
+      # one proxy. Raise it only for another proxy in front that appends too
+      # (docs/coolify.md#coolifys-proxy).
+      - RELAY_PROXIES=${RELAY_PROXIES:-1}
+      - DEBUG=false
+      - RELAY_MODE=relay
+      # The subscription: `false` here; `true` on the hosted relay only, set in Coolify
+      # before its first deployment, with the credentials of a store (docs/subscription.md).
+      - RELAY_REQUIRE_ENTITLEMENT=${RELAY_REQUIRE_ENTITLEMENT:-false}
+      # App Store: RELAY_APPLE_KEY_FILE=/run/secrets/apple-api-key.p8 once the file is filled.
+      - RELAY_APPLE_KEY_FILE=${RELAY_APPLE_KEY_FILE:-}
+      - RELAY_APPLE_KEY_ID=${RELAY_APPLE_KEY_ID:-}
+      - RELAY_APPLE_ISSUER_ID=${RELAY_APPLE_ISSUER_ID:-}
+      - RELAY_APPLE_BUNDLE_ID=${RELAY_APPLE_BUNDLE_ID:-app.housecairn.mobile}
+      - RELAY_APPLE_ENVIRONMENT=${RELAY_APPLE_ENVIRONMENT:-Production}
+      - RELAY_APPLE_APP_ID=${RELAY_APPLE_APP_ID:-}
+      # Google Play: RELAY_GOOGLE_SERVICE_ACCOUNT_FILE=/run/secrets/google-play-service-account.json.
+      - RELAY_GOOGLE_SERVICE_ACCOUNT_FILE=${RELAY_GOOGLE_SERVICE_ACCOUNT_FILE:-}
+      - RELAY_GOOGLE_PACKAGE_NAME=${RELAY_GOOGLE_PACKAGE_NAME:-app.housecairn.mobile}
+      - RELAY_GOOGLE_PUBSUB_AUDIENCE=${RELAY_GOOGLE_PUBSUB_AUDIENCE:-}
+      - RELAY_GOOGLE_PUBSUB_SERVICE_ACCOUNT=${RELAY_GOOGLE_PUBSUB_SERVICE_ACCOUNT:-}
+      # Push wake-ups, off while empty. APNs: RELAY_APNS_KEY_FILE=/run/secrets/apns-key.p8 and
+      # the three others; FCM: RELAY_FCM_SERVICE_ACCOUNT_FILE=/run/secrets/fcm-service-account.json;
+      # or a push gateway (RELAY_PUSH_GATEWAY) instead of both.
+      - RELAY_APNS_KEY_FILE=${RELAY_APNS_KEY_FILE:-}
+      - RELAY_APNS_KEY_ID=${RELAY_APNS_KEY_ID:-}
+      - RELAY_APNS_TEAM_ID=${RELAY_APNS_TEAM_ID:-}
+      - RELAY_APNS_TOPIC=${RELAY_APNS_TOPIC:-}
+      - RELAY_FCM_SERVICE_ACCOUNT_FILE=${RELAY_FCM_SERVICE_ACCOUNT_FILE:-}
+      - RELAY_PUSH_GATEWAY=${RELAY_PUSH_GATEWAY:-}
+      # UnifiedPush, off while empty: RELAY_VAPID_KEY_FILE=/run/secrets/vapid.pem.
+      - RELAY_VAPID_KEY_FILE=${RELAY_VAPID_KEY_FILE:-}
+      - RELAY_VAPID_SUBJECT=${RELAY_VAPID_SUBJECT:-}
+      - RELAY_WAKE_INTERVAL=${RELAY_WAKE_INTERVAL:-1200}
+      - RELAY_UNIFIEDPUSH_WAKES_PER_HOST=${RELAY_UNIFIEDPUSH_WAKES_PER_HOST:-1200}
+      - RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS=${RELAY_UNIFIEDPUSH_WAKES_PER_ADDRESS:-1200}
+      - RELAY_UNIFIEDPUSH_HOST_WINDOW=${RELAY_UNIFIEDPUSH_HOST_WINDOW:-3600}
+      - RELAY_UNIFIEDPUSH_THREADS=${RELAY_UNIFIEDPUSH_THREADS:-8}
+      - RELAY_UNIFIEDPUSH_PER_HOST=${RELAY_UNIFIEDPUSH_PER_HOST:-2}
+      # Limits, announced by GET /v1/info. The defaults are written out: an empty number
+      # does not parse.
+      - RELAY_SPACE_BYTES=${RELAY_SPACE_BYTES:-2147483648}
+      - RELAY_BATCH_BYTES=${RELAY_BATCH_BYTES:-262144}
+      - RELAY_SNAPSHOT_BYTES=${RELAY_SNAPSHOT_BYTES:-52428800}
+      - RELAY_FILE_BYTES=${RELAY_FILE_BYTES:-20971520}
+      - RELAY_DEVICES_PER_SPACE=${RELAY_DEVICES_PER_SPACE:-12}
+      - RELAY_REQUESTS_PER_HOUR=${RELAY_REQUESTS_PER_HOUR:-600}
+      - RELAY_ANONYMOUS_REQUESTS_PER_HOUR=${RELAY_ANONYMOUS_REQUESTS_PER_HOUR:-120}
+      - RELAY_ENVELOPES_PER_DEVICE_EPOCH=${RELAY_ENVELOPES_PER_DEVICE_EPOCH:-16}
+      - RELAY_HEADER_BYTES=${RELAY_HEADER_BYTES:-4096}
+      - RELAY_PAGE_BATCHES=${RELAY_PAGE_BATCHES:-1000}
+      - RELAY_PAGE_BYTES=${RELAY_PAGE_BYTES:-4194304}
+      - RELAY_PAGE_BLOBS=${RELAY_PAGE_BLOBS:-1000}
+      - RELAY_CHALLENGES_PER_DEVICE=${RELAY_CHALLENGES_PER_DEVICE:-4}
+      - RELAY_INVITES_PER_DAY=${RELAY_INVITES_PER_DAY:-10}
+      - RELAY_INVITE_BOX_BYTES=${RELAY_INVITE_BOX_BYTES:-4096}
+      # Gateway mode only (deploy/coolify/gateway): read, unused by a relay.
+      - RELAY_GATEWAY_WAKES_PER_RELAY=${RELAY_GATEWAY_WAKES_PER_RELAY:-3600}
+      - RELAY_GATEWAY_WAKES_PER_TOKEN=${RELAY_GATEWAY_WAKES_PER_TOKEN:-12}
+    volumes:
+      # The SQLite database and the snapshot and blob files: back this up.
+      - relay-data:/data
+      # Credential files, created empty by Coolify and filled under Persistent Storage.
+      # Not marked read-only: Coolify locks the editor of a read-only mount. The relay's
+      # user (10001, no capability) cannot write them: Coolify makes them root's, mode 755.
+      # An empty file is never read while its variable above is empty.
+      - type: bind
+        source: ./secrets/apple-api-key.p8
+        target: /run/secrets/apple-api-key.p8
+        is_directory: false
+        content: ""
+      - type: bind
+        source: ./secrets/google-play-service-account.json
+        target: /run/secrets/google-play-service-account.json
+        is_directory: false
+        content: ""
+      - type: bind
+        source: ./secrets/apns-key.p8
+        target: /run/secrets/apns-key.p8
+        is_directory: false
+        content: ""
+      - type: bind
+        source: ./secrets/fcm-service-account.json
+        target: /run/secrets/fcm-service-account.json
+        is_directory: false
+        content: ""
+      - type: bind
+        source: ./secrets/vapid.pem
+        target: /run/secrets/vapid.pem
+        is_directory: false
+        content: ""
+    # Hardening of docs/self-hosting.md: nothing but /data is writable, no Linux
+    # capability, no privilege escalation.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Time for the server and the retention loop to stop (20 seconds in the image).
+    stop_grace_period: 30s
+    # The image's own health check, written out because Coolify reads the Compose
+    # file's. The start period covers the migrations of the first start.
+    healthcheck:
+      test: ["CMD", "python", "-m", "relay_project.entrypoint", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 2s
+
+volumes:
+  relay-data:
