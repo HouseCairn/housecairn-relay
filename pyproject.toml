@@ -51,6 +51,8 @@ dev = [
   "pytest>=8.4",
   "pytest-django>=4.11",
   "pytest-cov>=7.0",
+  "pyyaml>=6.0",
+  "types-pyyaml>=6.0",
 ]
 
 [build-system]

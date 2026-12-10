@@ -1,0 +1,69 @@
+# documentation: https://github.com/HouseCairn/housecairn-relay/blob/main/docs/coolify.md
+# slogan: Push gateway of the Housecairn relay: wakes the phones of self-hosted relays through APNs and FCM.
+# category: productivity
+# tags: home,house,maintenance,sync,push,gateway
+# port: 8000
+
+# Compose file of the push gateway for Coolify (docs/coolify.md): the image of the relay
+# with RELAY_MODE=gateway, which serves only GET /v1/info and POST /v1/wake, wakes APNs and
+# FCM with the publisher's credentials, and keeps nothing but its rate-limit counters.
+# Same rules as deploy/coolify/relay/docker-compose.yaml: no published port, no env_file,
+# no fixed network range, the domain from Coolify's generated variables, the credential
+# files created empty by Coolify. tests/test_coolify_compose.py checks both files.
+
+services:
+  gateway:
+    # The same image as deploy/coolify/relay/docker-compose.yaml, pinned by its digest.
+    image: ghcr.io/housecairn/housecairn-relay:edge@sha256:de70a80af247e51c46661fad4333efdd2671704a9122c52727fc0864a0c13794
+    # The digest cannot move: pull only when the image is missing.
+    pull_policy: missing
+    restart: unless-stopped
+    environment:
+      # Coolify routes the domain set in Domains to port 8000 of this service.
+      - SERVICE_URL_GATEWAY_8000
+      - ALLOWED_HOSTS=${SERVICE_FQDN_GATEWAY}
+      # The limit per relay counts the address Coolify's proxy appends to X-Forwarded-For.
+      - RELAY_PROXIES=${RELAY_PROXIES:-1}
+      - DEBUG=false
+      - RELAY_MODE=gateway
+      # APNs, all four: RELAY_APNS_KEY_FILE=/run/secrets/apns-key.p8 once the file is filled.
+      - RELAY_APNS_KEY_FILE=${RELAY_APNS_KEY_FILE:-}
+      - RELAY_APNS_KEY_ID=${RELAY_APNS_KEY_ID:-}
+      - RELAY_APNS_TEAM_ID=${RELAY_APNS_TEAM_ID:-}
+      - RELAY_APNS_TOPIC=${RELAY_APNS_TOPIC:-}
+      # FCM: RELAY_FCM_SERVICE_ACCOUNT_FILE=/run/secrets/fcm-service-account.json.
+      - RELAY_FCM_SERVICE_ACCOUNT_FILE=${RELAY_FCM_SERVICE_ACCOUNT_FILE:-}
+      # Wake-ups an hour per relay address and per push token.
+      - RELAY_GATEWAY_WAKES_PER_RELAY=${RELAY_GATEWAY_WAKES_PER_RELAY:-3600}
+      - RELAY_GATEWAY_WAKES_PER_TOKEN=${RELAY_GATEWAY_WAKES_PER_TOKEN:-12}
+    volumes:
+      # The SQLite database of the rate-limit counters.
+      - gateway-data:/data
+      # Credential files, created empty by Coolify and filled under Persistent Storage (see
+      # the relay's file for why they are not marked read-only).
+      - type: bind
+        source: ./secrets/apns-key.p8
+        target: /run/secrets/apns-key.p8
+        is_directory: false
+        content: ""
+      - type: bind
+        source: ./secrets/fcm-service-account.json
+        target: /run/secrets/fcm-service-account.json
+        is_directory: false
+        content: ""
+    # Hardening of docs/self-hosting.md.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    # The image's own health check; the start period covers the migrations.
+    healthcheck:
+      test: ["CMD", "python", "-m", "relay_project.entrypoint", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 2s
+
+volumes:
+  gateway-data:
