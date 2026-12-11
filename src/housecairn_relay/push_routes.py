@@ -76,9 +76,10 @@ class PushView(SpaceScopedView):
 
 class WakeView(APIView):
     """``POST /v1/wake`` of a push gateway (``RELAY_MODE=gateway``): wakes one push token
-    with the gateway's own credentials, keeps nothing, answers 204 without content (410 when
-    the push service says the token is gone). Limited per address of a relay and per push
-    token (ADR 0005); only a hash of the token is counted, for the hour."""
+    with the gateway's own credentials, keeps only the hourly rate-limit counts, answers 204
+    without content (410 when the push service says the token is gone). Limited per address
+    of a relay and per push token (ADR 0005); only a hash of the token is counted, for the
+    hour."""
 
     authentication_classes = []
     permission_classes = [AllowAny]

@@ -72,9 +72,8 @@ from `main`, with the tags `edge` and `sha-<commit>`: see
   is a push gateway for APNs and FCM: `POST /v1/wake {"platform", "token", "sandbox"}`. It
   receives the push token and the address of the calling relay, and stores only hourly
   rate-limit counts, under a SHA-256 hash of the platform and token and under the address of
-  the relay, which the daily retention deletes once the hour is over; it keeps no token, no
-  address and no other record. Tested against fake
-  servers, and UnifiedPush also against a ntfy server in a container, in the CI's test mode
+  the relay, which the daily retention deletes once the hour is over; it keeps no push token; the address
+  of the relay is kept only as the key of its hourly count. Tested against fake servers, and UnifiedPush also against a ntfy server in a container, in the CI's test mode
   (`RELAY_TEST_MODE`, never on a relay others use); not yet against the real APNs and FCM.
 
 - subscription (section 3.5, entitlement part, ADR 0006 of the mobile repository): off by

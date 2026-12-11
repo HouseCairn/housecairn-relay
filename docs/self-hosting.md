@@ -195,8 +195,8 @@ address (`RELAY_GATEWAY_WAKES_PER_RELAY`) and each push token
 **What a gateway receives and keeps.** A wake-up request carries the platform, the push token
 and the `sandbox` flag; the gateway also sees the address of the calling relay. It passes the
 token to APNs or FCM and answers 204 (410 when the push service refuses the token). It keeps
-no token and no address. Its database holds only the counts of the two limits, one row per
-key and per hour: the per-token count under a SHA-256 hash of the platform and the token, the
+no push token; the address of the relay is kept only as the key of its hourly count. Its
+database holds only the counts of the two limits, one row per key and per hour: the per-token count under a SHA-256 hash of the platform and the token, the
 per-relay count under the address of the relay (the address `RELAY_PROXIES` selects, as for
 the limits of a relay). The retention loop, which runs in gateway mode too, deletes the
 counts of past hours in its daily run, and a key's older rows go with its first request of a
@@ -319,10 +319,13 @@ to the people who use yours:
   or a UnifiedPush endpoint with its keys), the invitations, the subscription state on a relay
   that requires one ([subscription](subscription.md)), and the rate-limit counts. The relay
   holds no key and cannot read the content.
-- **Counted, not kept**: the address of a client is used for the limits of the routes without
-  a token (`RELAY_ANONYMOUS_REQUESTS_PER_HOUR`) as a count per address and per hour, which
-  the daily retention deletes once the hour is over.
-- **Logged**: errors and the result of the retention only. The relay writes no access log,
+- **Kept only as counts**: the address of a client is used for the limits of the routes
+  without a token (`RELAY_ANONYMOUS_REQUESTS_PER_HOUR`) as a count per address and per hour.
+  The address is kept as the key of that count until the daily retention deletes it once the
+  hour is over.
+- **Logged**: errors and warnings (they name a push platform or the host of a UnifiedPush
+  distributor, never a token or an endpoint), the start and stop of its processes, and the
+  result of the retention. The relay writes no access log,
   and no token, endpoint, request body or key reaches its log (`tests/test_logs.py`).
 - **Not the relay's**: a reverse proxy in front of the relay may write an access log of its
   own (address, date, route, status, size, user agent). That log is the proxy's, with the
