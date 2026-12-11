@@ -69,8 +69,11 @@ from `main`, with the tags `edge` and `sha-<commit>`: see
   address, vetted when it is registered and again before each wake-up
   ([docs/unifiedpush.md](docs/unifiedpush.md)). A target the push service reports gone is
   deleted; tokens and endpoints are never logged. With `RELAY_MODE=gateway` the same project
-  is a push gateway for APNs and FCM: `POST /v1/wake {"platform", "token", "sandbox"}`,
-  nothing stored, limits per address of a relay and per push token. Tested against fake
+  is a push gateway for APNs and FCM: `POST /v1/wake {"platform", "token", "sandbox"}`. It
+  receives the push token and the address of the calling relay, and stores only hourly
+  rate-limit counts, under a SHA-256 hash of the platform and token and under the address of
+  the relay, which the daily retention deletes once the hour is over; it keeps no token, no
+  address and no other record. Tested against fake
   servers, and UnifiedPush also against a ntfy server in a container, in the CI's test mode
   (`RELAY_TEST_MODE`, never on a relay others use); not yet against the real APNs and FCM.
 

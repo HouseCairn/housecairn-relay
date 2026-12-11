@@ -175,7 +175,8 @@ timeouts (`writeTimeout` 0, none; `idleTimeout` 180 seconds) need no change.
 ## Data and backups
 
 Everything a relay writes is in the `relay-data` volume (`gateway-data` for the gateway, which
-holds only its counters), mounted on `/data`. Coolify prefixes its name with the resource's
+holds only its hourly rate-limit counts, under the address of each relay and a hash of each
+push token), mounted on `/data`. Coolify prefixes its name with the resource's
 identifier; **Persistent Storage** shows it. The relay stores only what the phones encrypted,
 but a backup holds the encrypted data, the membership logs and the key envelopes: keep it as
 carefully as the relay.
