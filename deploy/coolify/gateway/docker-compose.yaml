@@ -6,7 +6,8 @@
 
 # Compose file of the push gateway for Coolify (docs/coolify.md): the image of the relay
 # with RELAY_MODE=gateway, which serves only GET /v1/info and POST /v1/wake, wakes APNs and
-# FCM with the publisher's credentials, and keeps nothing but its rate-limit counters.
+# FCM with the publisher's credentials, and keeps only hourly rate-limit counts, under the
+# address of each relay and a hash of each push token.
 # Same rules as deploy/coolify/relay/docker-compose.yaml: no published port, no env_file,
 # no fixed network range, the domain from Coolify's generated variables, the credential
 # files created empty by Coolify. tests/test_coolify_compose.py checks both files.
