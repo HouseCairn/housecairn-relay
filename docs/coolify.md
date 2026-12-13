@@ -120,7 +120,9 @@ later, every space created more than 30 days before without a subscription is de
 next retention run ([subscription](subscription.md)). With it on, the relay refuses to start
 without the complete credentials of at least one store, or with a store set in part. Leave it
 at `false` on any other relay. `RELAY_APPLE_BUNDLE_ID`, `RELAY_GOOGLE_PACKAGE_NAME`
-(`app.housecairn.mobile`) and `RELAY_APPLE_ENVIRONMENT` (`Production`) keep their defaults.
+(`app.housecairn.mobile`), `RELAY_APPLE_ENVIRONMENT` (`Production`) and
+`RELAY_APPLE_ACCEPT_SANDBOX` (`true`: App Review and TestFlight buy in Apple's Sandbox) keep
+their defaults.
 
 The hosted relay wakes APNs and FCM with its own credentials rather than through the gateway:
 the gateway limits each relay address to `RELAY_GATEWAY_WAKES_PER_RELAY` wake-ups an hour
@@ -141,7 +143,10 @@ platform wakes it directly; the gateway serves only the platforms without them.
 Once the hosted relay answers on its domain, declare its URLs:
 
 - **App Store Connect**, *App Information, App Store Server Notifications*, version 2, Production
-  server URL: `https://relay.example.com/v1/stores/apple`.
+  server URL **and** Sandbox server URL: the same `https://relay.example.com/v1/stores/apple`.
+  The relay tells the two environments apart by Apple's signature, and keeps the Sandbox
+  purchases of App Review and TestFlight apart
+  ([subscription](subscription.md#app-review-and-testflight)).
 - **Google Play**: the Cloud Pub/Sub push subscription of the Real-time developer notifications
   topic, endpoint `https://relay.example.com/v1/stores/google`, with authentication on.
 

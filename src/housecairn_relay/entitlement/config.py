@@ -9,6 +9,9 @@ requires it needs the credentials of at least one store, each store wholly or no
   (``app.housecairn.mobile`` by default), ``RELAY_APPLE_ENVIRONMENT`` (``Production`` by
   default, or ``Sandbox``) and, in ``Production``, ``RELAY_APPLE_APP_ID`` (the numeric
   Apple id of the app, which Apple's library requires to check a notification).
+  ``RELAY_APPLE_ACCEPT_SANDBOX`` (``true`` by default, ``true`` or ``false``): a Production
+  relay also takes the Sandbox purchases and notifications of the same app (App Review and
+  TestFlight buy in the Sandbox), kept apart; no effect on a Sandbox relay.
 - Google Play: ``RELAY_GOOGLE_SERVICE_ACCOUNT_FILE`` (the JSON key of a service account
   allowed to read the app's orders), ``RELAY_GOOGLE_PACKAGE_NAME``
   (``app.housecairn.mobile`` by default), ``RELAY_GOOGLE_PUBSUB_AUDIENCE`` (the audience of
@@ -45,9 +48,22 @@ NAMES = (
     "RELAY_APPLE_BUNDLE_ID",
     "RELAY_APPLE_ENVIRONMENT",
     "RELAY_APPLE_APP_ID",
+    "RELAY_APPLE_ACCEPT_SANDBOX",
     *GOOGLE,
     "RELAY_GOOGLE_PACKAGE_NAME",
 )
+_TRUE = ("true", "1", "yes", "on")
+_FALSE = ("false", "0", "no", "off")
+
+
+def boolean(value: str) -> bool | None:
+    """``value`` read as a boolean, or ``None`` when it is neither (refused at start)."""
+    word = value.strip().lower()
+    if word in _TRUE:
+        return True
+    if word in _FALSE:
+        return False
+    return None
 
 
 def current(settings: object) -> dict[str, object]:
@@ -88,6 +104,8 @@ def refusal(settings: Mapping[str, object]) -> str:
     app_id = settings.get("RELAY_APPLE_APP_ID")
     if isinstance(app_id, str) and app_id.strip() and not app_id.strip().isdecimal():
         return "RELAY_APPLE_APP_ID is not a number."
+    if not isinstance(settings.get("RELAY_APPLE_ACCEPT_SANDBOX", True), bool):
+        return "RELAY_APPLE_ACCEPT_SANDBOX is neither true nor false."
     if not settings.get("RELAY_REQUIRE_ENTITLEMENT"):
         return ""
     for store, credentials, names, ready in (

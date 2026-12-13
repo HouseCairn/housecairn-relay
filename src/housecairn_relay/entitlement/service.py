@@ -3,14 +3,18 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 
 from django.db import IntegrityError, transaction
 
 from housecairn_relay.models import Space
+from housecairn_relay.wire import Rejected
 
 from .common import Verified
 from .models import Entitlement
+
+logger = logging.getLogger(__name__)
 
 
 class Conflict(Exception):  # noqa: N818 -- the purchase pays for another space: 409
@@ -40,6 +44,11 @@ def attach(space_id: str, verified: Verified, now: datetime) -> Entitlement:
             )
             if taken:
                 raise Conflict
+            moved = Entitlement.objects.filter(
+                space_id=space_id, store=verified.store, purchase__in=hashes
+            ).exclude(sandbox=verified.sandbox)
+            if moved.exists():  # a purchase never changes environment
+                raise Rejected("the purchase is not of the environment it was attached in")
             row, _ = Entitlement.objects.update_or_create(
                 space=space,
                 defaults={
@@ -49,6 +58,7 @@ def attach(space_id: str, verified: Verified, now: datetime) -> Entitlement:
                     "state": verified.state,
                     "expires": verified.expires,
                     "checked_at": now,
+                    "sandbox": verified.sandbox,
                 },
             )
     except IntegrityError:  # the same purchase attached to another space at the same time
@@ -71,6 +81,10 @@ def apply(verified: Verified, at: datetime) -> bool:
             .first()
         )
         if row is None or at <= row.checked_at:
+            return False
+        if row.sandbox != verified.sandbox:
+            # A Sandbox notification about a Production purchase, or the other way round.
+            logger.info("A store notification of the other environment was ignored.")
             return False
         row.product = verified.product
         row.state = verified.state

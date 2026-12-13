@@ -44,6 +44,8 @@ services:
       - RELAY_APPLE_BUNDLE_ID=${RELAY_APPLE_BUNDLE_ID:-app.housecairn.mobile}
       - RELAY_APPLE_ENVIRONMENT=${RELAY_APPLE_ENVIRONMENT:-Production}
       - RELAY_APPLE_APP_ID=${RELAY_APPLE_APP_ID:-}
+      # A Production relay also takes the Sandbox purchases of App Review and TestFlight.
+      - RELAY_APPLE_ACCEPT_SANDBOX=${RELAY_APPLE_ACCEPT_SANDBOX:-true}
       # Google Play: RELAY_GOOGLE_SERVICE_ACCOUNT_FILE=/run/secrets/google-play-service-account.json.
       - RELAY_GOOGLE_SERVICE_ACCOUNT_FILE=${RELAY_GOOGLE_SERVICE_ACCOUNT_FILE:-}
       - RELAY_GOOGLE_PACKAGE_NAME=${RELAY_GOOGLE_PACKAGE_NAME:-app.housecairn.mobile}
