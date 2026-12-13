@@ -120,8 +120,9 @@ the settings.
 | `RELAY_REQUIRE_ENTITLEMENT` | `false` | The hosted relay only: a space needs a subscription to upload (see [Subscription](subscription.md)). Leave it off on your own relay. |
 | `RELAY_APPLE_KEY_FILE`, `RELAY_APPLE_KEY_ID`, `RELAY_APPLE_ISSUER_ID` | empty | App Store Server API key (`.p8` file), its key id and issuer id. |
 | `RELAY_APPLE_BUNDLE_ID` | `app.housecairn.mobile` | Bundle id of the app, checked in every App Store signature. |
-| `RELAY_APPLE_ENVIRONMENT` | `Production` | `Production` or `Sandbox`: purchases of the other environment are refused. |
+| `RELAY_APPLE_ENVIRONMENT` | `Production` | `Production` or `Sandbox`. A `Sandbox` relay refuses Production purchases. |
 | `RELAY_APPLE_APP_ID` | empty | Apple id of the app (a number), required in `Production`. |
+| `RELAY_APPLE_ACCEPT_SANDBOX` | `true` | `true` or `false`. A `Production` relay also takes the Sandbox purchases and notifications of the same app (App Review, TestFlight), kept apart (see [Subscription](subscription.md#app-review-and-testflight)). No effect on a `Sandbox` relay. |
 | `RELAY_GOOGLE_SERVICE_ACCOUNT_FILE` | empty | Service account (JSON file) allowed to read the orders of the app in Google Play Console. |
 | `RELAY_GOOGLE_PACKAGE_NAME` | `app.housecairn.mobile` | Package name of the app. |
 | `RELAY_GOOGLE_PUBSUB_AUDIENCE`, `RELAY_GOOGLE_PUBSUB_SERVICE_ACCOUNT` | empty | Audience and service account of the OIDC token of the Pub/Sub push subscription. |

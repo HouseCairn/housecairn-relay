@@ -4,13 +4,19 @@ repository).
 
 The phone sends the signed transaction (JWS) StoreKit gave it. The library verifies it: the
 certificate chain up to Apple Root CA - G3, the signature, the bundle id and the environment
-(``RELAY_APPLE_ENVIRONMENT``: a Sandbox purchase is refused by a Production relay, and the
-other way round). The relay then reads the subscription's state with the App Store Server
-API (*Get All Subscription Statuses*) and verifies the transaction Apple returns the same
-way. App Store Server Notifications V2 are verified by the library too, and carry the state.
+(``RELAY_APPLE_ENVIRONMENT``). A Sandbox relay takes Sandbox purchases only. A Production
+relay verifies in Production first and, when the library says the purchase is of another
+environment and ``RELAY_APPLE_ACCEPT_SANDBOX`` is true (the default), verifies it again as
+a Sandbox purchase of the same app: App Review and TestFlight buy in the Sandbox with the
+build that ships. Such a purchase is kept with ``sandbox=True``. The relay then reads the
+subscription's state with the App Store Server API (*Get All Subscription Statuses*) of the
+purchase's environment and verifies the transaction Apple returns in that environment. App
+Store Server Notifications V2 are verified by the library too, with the same fallback, and
+carry the state; a notification of one environment never changes an entitlement of the
+other.
 
 Nothing of a JWS is kept, logged or given back: the relay keeps the SHA-256 of the original
-transaction id, the product, the expiry and the state.
+transaction id, the product, the expiry, the state and whether it is a Sandbox purchase.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ from __future__ import annotations
 import base64
 import logging
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -81,7 +88,22 @@ test_roots: list[bytes] | None = None
 online_checks = True
 
 _lock = threading.Lock()
-_cache: dict[tuple[object, ...], tuple[SignedDataVerifier, AppStoreServerAPIClient]] = {}
+# The verifier and the API client of each environment, for the current settings: a
+# Production relay that takes Sandbox purchases holds both pairs, never mixed.
+_cache: dict[
+    tuple[object, ...], dict[Environment, tuple[SignedDataVerifier, AppStoreServerAPIClient]]
+] = {}
+
+# What makes the library's Production verifier refuse a Sandbox item of the same app. A
+# transaction says INVALID_ENVIRONMENT. A notification may say INVALID_APP_IDENTIFIER first:
+# Apple leaves ``appAppleId`` out of Sandbox notifications, and the library checks the app id
+# before the environment. The Sandbox verifier checks the bundle id and the environment
+# again, so nothing of another app or of Production gets through the second check.
+_TRANSACTION_FALLBACK = (VerificationStatus.INVALID_ENVIRONMENT,)
+_NOTIFICATION_FALLBACK = (
+    VerificationStatus.INVALID_ENVIRONMENT,
+    VerificationStatus.INVALID_APP_IDENTIFIER,
+)
 
 
 def ready() -> bool:
@@ -94,16 +116,27 @@ def _environment() -> Environment:
     return Environment.PRODUCTION
 
 
-def _tools() -> tuple[SignedDataVerifier, AppStoreServerAPIClient]:
-    """The verifier and the API client of the current settings, built once."""
+def _environments() -> tuple[Environment, ...]:
+    """The environments a purchase is verified in, in order."""
+    relay = _environment()
+    if relay == Environment.PRODUCTION and settings.RELAY_APPLE_ACCEPT_SANDBOX is True:
+        return (Environment.PRODUCTION, Environment.SANDBOX)
+    return (relay,)
+
+
+def _tools(
+    environment: Environment | None = None,
+) -> tuple[SignedDataVerifier, AppStoreServerAPIClient]:
+    """The verifier and the API client of ``environment`` (the relay's by default) for the
+    current settings, built once."""
     try:
-        return _build()
+        return _build(environment or _environment())
     except (OSError, ValueError, TypeError):  # never the message: it may quote the key
         logger.warning("The App Store is off: the API key file cannot be used.")
         raise Unavailable("the App Store credentials cannot be used") from None
 
 
-def _build() -> tuple[SignedDataVerifier, AppStoreServerAPIClient]:
+def _build(environment: Environment) -> tuple[SignedDataVerifier, AppStoreServerAPIClient]:
     roots = test_roots if test_roots is not None else [base64.b64decode(APPLE_ROOT_CA_G3)]
     app_id = settings.RELAY_APPLE_APP_ID.strip()
     key = (
@@ -119,10 +152,14 @@ def _build() -> tuple[SignedDataVerifier, AppStoreServerAPIClient]:
     with _lock:
         if key not in _cache:
             _cache.clear()
+            _cache[key] = {}
+        pairs = _cache[key]
+        if environment not in pairs:
+            # The library needs the app id in Production only, and ignores it in Sandbox.
             verifier = SignedDataVerifier(
                 roots,
                 online_checks,
-                _environment(),
+                environment,
                 settings.RELAY_APPLE_BUNDLE_ID,
                 int(app_id) if app_id else None,
             )
@@ -131,10 +168,35 @@ def _build() -> tuple[SignedDataVerifier, AppStoreServerAPIClient]:
                 settings.RELAY_APPLE_KEY_ID,
                 settings.RELAY_APPLE_ISSUER_ID,
                 settings.RELAY_APPLE_BUNDLE_ID,
-                _environment(),
+                environment,
             )
-            _cache[key] = (verifier, client)
-        return _cache[key]
+            pairs[environment] = (verifier, client)
+        return pairs[environment]
+
+
+def _verify[T](
+    check: Callable[[SignedDataVerifier], T],
+    environment: Environment | None,
+    fallback: tuple[VerificationStatus, ...],
+) -> tuple[T, Environment]:
+    """``check`` with the verifier of ``environment`` or, when it is ``None``, of the
+    relay's environments in order: the second only when the first refuses with a status of
+    ``fallback``. A refusal of the second gives back the first one, unless the second could
+    not check a certificate (to retry)."""
+    order = (environment,) if environment is not None else _environments()
+    first, *rest = order
+    try:
+        return check(_tools(first)[0]), first
+    except VerificationException as exc:
+        if not rest or exc.status not in fallback:
+            raise
+        refused = exc
+    try:
+        return check(_tools(rest[0])[0]), rest[0]
+    except VerificationException as exc:
+        if exc.status == VerificationStatus.RETRYABLE_VERIFICATION_FAILURE:
+            raise
+        raise refused from None
 
 
 def _refused(exc: VerificationException) -> Exception:
@@ -147,11 +209,18 @@ def _refused(exc: VerificationException) -> Exception:
     return Rejected("the purchase does not verify")
 
 
-def _transaction(jws: object) -> JWSTransactionDecodedPayload:
+def _transaction(
+    jws: object, environment: Environment | None = None
+) -> tuple[JWSTransactionDecodedPayload, Environment]:
+    """The verified transaction and its environment: ``environment`` only, or the relay's
+    environments when it is ``None`` (a purchase the phone sends)."""
     signed = text(jws, "jws", JWS_MAX)
-    verifier, _ = _tools()
     try:
-        transaction = verifier.verify_and_decode_signed_transaction(signed)
+        transaction, found = _verify(
+            lambda verifier: verifier.verify_and_decode_signed_transaction(signed),
+            environment,
+            _TRANSACTION_FALLBACK,
+        )
     except VerificationException as exc:
         raise _refused(exc) from None
     except Exception:  # a payload of the wrong shape: the library's converter refuses it
@@ -164,13 +233,13 @@ def _transaction(jws: object) -> JWSTransactionDecodedPayload:
         transaction.originalTransactionId.isdecimal()
     ):
         raise Rejected("the purchase has no original transaction id")
-    return transaction
+    return transaction, found
 
 
-def _renewal(jws: str | None) -> JWSRenewalInfoDecodedPayload | None:
+def _renewal(jws: str | None, environment: Environment) -> JWSRenewalInfoDecodedPayload | None:
     if not jws:
         return None
-    verifier, _ = _tools()
+    verifier, _ = _tools(environment)
     try:
         return verifier.verify_and_decode_renewal_info(jws)
     except VerificationException as exc:
@@ -209,9 +278,10 @@ def state_of(
 
 def check_purchase(jws: object, now: datetime) -> Verified:
     """``POST …/entitlement`` with ``{"store": "apple", "jws"}``."""
-    sent = _transaction(jws)
+    sent, environment = _transaction(jws)
     original = str(sent.originalTransactionId)
-    _, client = _tools()
+    # The state of a Sandbox purchase is read from the Sandbox API, which alone knows it.
+    _, client = _tools(environment)
     try:
         answer = client.get_all_subscription_statuses(original)
     except APIException as exc:
@@ -224,12 +294,22 @@ def check_purchase(jws: object, now: datetime) -> Verified:
         for item in group.lastTransactions or []:
             if item.originalTransactionId != original:
                 continue
-            latest = _transaction(item.signedTransactionInfo)
+            latest, _ = _transaction(item.signedTransactionInfo, environment)
             if latest.originalTransactionId != original:
                 raise Rejected("the App Store answered another purchase")
-            state, expires = state_of(item.status, latest, _renewal(item.signedRenewalInfo), now)
-            return Verified(STORE, digest(original), str(latest.productId), state, expires)
+            renewal = _renewal(item.signedRenewalInfo, environment)
+            state, expires = state_of(item.status, latest, renewal, now)
+            sandbox = _sandbox(environment)
+            if sandbox and _environment() == Environment.PRODUCTION:
+                logger.info("App Store: sandbox purchase accepted.")
+            return Verified(
+                STORE, digest(original), str(latest.productId), state, expires, sandbox=sandbox
+            )
     raise Rejected("the App Store does not know this purchase")
+
+
+def _sandbox(environment: Environment) -> bool:
+    return environment == Environment.SANDBOX
 
 
 def notification(payload: object, now: datetime) -> tuple[Verified, datetime] | None:
@@ -237,28 +317,37 @@ def notification(payload: object, now: datetime) -> tuple[Verified, datetime] | 
     when Apple signed it; ``None`` when it is about nothing the relay keeps (a test, another
     product, a summary)."""
     signed = text(payload, "signedPayload", NOTIFICATION_MAX)
-    verifier, _ = _tools()
     try:
-        decoded = verifier.verify_and_decode_notification(signed)
+        decoded, environment = _verify(
+            lambda verifier: verifier.verify_and_decode_notification(signed),
+            None,
+            _NOTIFICATION_FALLBACK,
+        )
     except VerificationException as exc:
         raise _refused(exc) from None
     except Exception:
         raise Rejected("the notification does not verify") from None
+    sandbox = _sandbox(environment)
+    if sandbox and _environment() == Environment.PRODUCTION:
+        logger.info("App Store: sandbox notification accepted.")
     data = decoded.data
     if decoded.notificationType == NotificationTypeV2.TEST or data is None:
         return None
     if not data.signedTransactionInfo or decoded.signedDate is None:
         return None
     try:
-        transaction = _transaction(data.signedTransactionInfo)
+        # The transaction of a notification is of the notification's environment.
+        transaction, _ = _transaction(data.signedTransactionInfo, environment)
     except Rejected:
-        return None  # a product of another app or group: not a subscription of a space
-    renewal = _renewal(data.signedRenewalInfo)
+        return None  # another app, group or environment: not a subscription of a space
+    renewal = _renewal(data.signedRenewalInfo, environment)
     if decoded.notificationType in (NotificationTypeV2.REFUND, NotificationTypeV2.REVOKE):
         state = "refunded"
         expires = _moment(transaction.revocationDate) or _moment(decoded.signedDate)
     else:
         state, expires = state_of(data.status, transaction, renewal, now)
     original = str(transaction.originalTransactionId)
-    verified = Verified(STORE, digest(original), str(transaction.productId), state, expires)
+    verified = Verified(
+        STORE, digest(original), str(transaction.productId), state, expires, sandbox=sandbox
+    )
     return verified, datetime.fromtimestamp(decoded.signedDate / 1000, tz=UTC)

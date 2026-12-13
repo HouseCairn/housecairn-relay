@@ -148,6 +148,10 @@ RELAY_APPLE_ISSUER_ID = env.str("RELAY_APPLE_ISSUER_ID", default="")
 RELAY_APPLE_BUNDLE_ID = env.str("RELAY_APPLE_BUNDLE_ID", default=entitlement_config.DEFAULT_APP)
 RELAY_APPLE_ENVIRONMENT = env.str("RELAY_APPLE_ENVIRONMENT", default="Production")
 RELAY_APPLE_APP_ID = env.str("RELAY_APPLE_APP_ID", default="")
+# A Production relay also takes the Sandbox purchases of the same app (App Review, TestFlight).
+RELAY_APPLE_ACCEPT_SANDBOX = entitlement_config.boolean(
+    env.str("RELAY_APPLE_ACCEPT_SANDBOX", default="true")
+)
 RELAY_GOOGLE_SERVICE_ACCOUNT_FILE = env.str("RELAY_GOOGLE_SERVICE_ACCOUNT_FILE", default="")
 RELAY_GOOGLE_PACKAGE_NAME = env.str(
     "RELAY_GOOGLE_PACKAGE_NAME", default=entitlement_config.DEFAULT_APP

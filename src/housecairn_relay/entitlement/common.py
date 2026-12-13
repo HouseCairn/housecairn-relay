@@ -29,6 +29,9 @@ class Verified:
     # Google Play only: the SHA-256 of the token this purchase replaces (an upgrade, a
     # resubscription), so that the chain stays attached to its space.
     previous: str | None = None
+    # App Store only: a purchase or a notification of Apple's Sandbox (App Review,
+    # TestFlight), never of Production.
+    sandbox: bool = False
 
 
 def digest(value: str) -> str:

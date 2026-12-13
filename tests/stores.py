@@ -197,15 +197,18 @@ def notification(
     signed: datetime | None = None,
     environment: str = "Production",
     bundle: str = BUNDLE,
+    app_id: int | None = APP_ID,
 ) -> str:
-    """A signed ``responseBodyV2DecodedPayload`` of App Store Server Notifications V2."""
+    """A signed ``responseBodyV2DecodedPayload`` of App Store Server Notifications V2. Apple
+    leaves ``appAppleId`` out of Sandbox notifications: ``app_id=None``."""
     data: dict[str, Any] = {
-        "appAppleId": APP_ID,
         "bundleId": bundle,
         "bundleVersion": "1",
         "environment": environment,
         "signedTransactionInfo": authority.sign(tx),
     }
+    if app_id is not None:
+        data["appAppleId"] = app_id
     if renewal_info is not None:
         data["signedRenewalInfo"] = authority.sign(renewal_info)
     if status is not None:

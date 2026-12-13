@@ -28,6 +28,10 @@ class Entitlement(models.Model):
     # The time of the newest store information applied: a notification signed or sent
     # before it changes nothing (a replay, or older than a check made since).
     checked_at = models.DateTimeField()
+    # A purchase of Apple's Sandbox (App Review, TestFlight), taken by a Production relay
+    # with RELAY_APPLE_ACCEPT_SANDBOX, or by a Sandbox relay. A purchase never changes
+    # environment, and a notification of one environment never changes a row of the other.
+    sandbox = models.BooleanField(default=False)
 
     class Meta:
         db_table = "relay_entitlement"

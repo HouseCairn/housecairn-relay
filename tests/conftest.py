@@ -233,6 +233,7 @@ def apple_api(
     settings.RELAY_APPLE_BUNDLE_ID = BUNDLE
     settings.RELAY_APPLE_ENVIRONMENT = "Production"
     settings.RELAY_APPLE_APP_ID = str(APP_ID)
+    settings.RELAY_APPLE_ACCEPT_SANDBOX = True
     monkeypatch.setattr(apple, "test_roots", [authority.root_der()])
     monkeypatch.setattr(apple, "online_checks", False)
     api = AppleApi(authority)

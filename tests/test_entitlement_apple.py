@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 from datetime import timedelta
 from typing import Any
 
@@ -15,6 +16,8 @@ import requests
 from appstoreserverlibrary.api_client import AppStoreServerAPIClient
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from rest_framework.test import APIClient
 
 from conftest import ENTITLEMENT, SPACE, b64, new_space
@@ -113,25 +116,153 @@ def test_a_purchase_of_another_bundle_is_refused(
     assert apple_api.calls == []
 
 
-def test_a_sandbox_purchase_is_refused_by_a_production_relay(
+PRODUCTION_API = "https://api.storekit.apple.com/"
+SANDBOX_API = "https://api.storekit-sandbox.apple.com/"
+OTHER_ENVIRONMENT = {
+    "error": "bad_request",
+    "detail": "the purchase is not of this relay's environment",
+}
+
+
+def test_a_sandbox_purchase_is_taken_by_a_production_relay(
+    space_admin: APIClient,
+    apple_api: AppleApi,
+    authority: Authority,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """App Review and TestFlight buy in the Sandbox with the build that ships."""
+    caplog.set_level(logging.DEBUG)
+    tx = _subscribed(apple_api, environment="Sandbox")
+    answer = _post(space_admin, authority.sign(tx))
+    assert answer.status_code == 200, answer.content
+    assert answer.json()["state"] == "active"
+    row = Entitlement.objects.get()
+    assert row.sandbox is True
+    assert row.purchase == hashlib.sha256(ORIGINAL.encode()).hexdigest()
+    # The state was read from the Sandbox API, which alone knows a Sandbox purchase.
+    assert apple_api.calls == [f"{SANDBOX_API}inApps/v1/subscriptions/{ORIGINAL}"]
+    assert "App Store: sandbox purchase accepted." in caplog.messages
+    logged = "\n".join(caplog.messages)
+    for secret in (ORIGINAL, row.purchase, S, MONTHLY):
+        assert secret not in logged
+
+
+def test_a_production_purchase_stays_production(
     space_admin: APIClient, apple_api: AppleApi, authority: Authority
 ) -> None:
+    tx = _subscribed(apple_api)
+    assert _post(space_admin, authority.sign(tx)).status_code == 200
+    assert Entitlement.objects.get().sandbox is False
+    assert apple_api.calls == [f"{PRODUCTION_API}inApps/v1/subscriptions/{ORIGINAL}"]
+
+
+def test_a_sandbox_purchase_is_refused_when_the_relay_does_not_accept_them(
+    space_admin: APIClient, apple_api: AppleApi, authority: Authority, settings: Any
+) -> None:
+    settings.RELAY_APPLE_ACCEPT_SANDBOX = False
     tx = _subscribed(apple_api, environment="Sandbox")
-    assert _post(space_admin, authority.sign(tx)).status_code == 400
+    answer = _post(space_admin, authority.sign(tx))
+    assert answer.status_code == 400
+    assert answer.json() == OTHER_ENVIRONMENT
     assert not Entitlement.objects.exists()
+    assert apple_api.calls == []
+
+
+def test_a_sandbox_purchase_of_another_bundle_is_refused(
+    space_admin: APIClient, apple_api: AppleApi, authority: Authority
+) -> None:
+    tx = _subscribed(apple_api, environment="Sandbox", bundle="com.example.other")
+    answer = _post(space_admin, authority.sign(tx))
+    assert answer.status_code == 400
+    assert answer.json()["detail"] == "the purchase is not of this app"
+    assert not Entitlement.objects.exists()
+    assert apple_api.calls == []
+
+
+def test_a_sandbox_purchase_that_does_not_verify_is_refused(
+    space_admin: APIClient, apple_api: AppleApi, authority: Authority
+) -> None:
+    """Only a refusal for the environment leads to the Sandbox: not a chain of another
+    authority, nor a product that is not the subscription."""
+    tx = _subscribed(apple_api, environment="Sandbox")
+    assert _post(space_admin, Authority("Impostor").sign(tx)).status_code == 400
+    other = transaction(environment="Sandbox", product="app.housecairn.mobile.other")
+    assert _post(space_admin, authority.sign(other)).status_code == 400
+    assert not Entitlement.objects.exists()
+    assert apple_api.calls == []
+
+
+def test_the_sandbox_api_must_answer_a_sandbox_transaction(
+    space_admin: APIClient, apple_api: AppleApi, authority: Authority
+) -> None:
+    """The transaction Apple returns is verified in the purchase's environment."""
+    sent = transaction(environment="Sandbox")
+    apple_api.statuses[ORIGINAL] = (1, transaction(), renewal())  # a Production one
+    assert _post(space_admin, authority.sign(sent)).status_code == 400
+    assert not Entitlement.objects.exists()
+
+
+def test_a_sandbox_purchase_replayed_on_another_space_is_a_conflict(
+    space_admin: APIClient, apple_api: AppleApi, authority: Authority, client: APIClient
+) -> None:
+    jws = authority.sign(_subscribed(apple_api, environment="Sandbox"))
+    assert _post(space_admin, jws).status_code == 200
+    assert _post(space_admin, jws).status_code == 200  # a restore on the same space
+    other, other_client = new_space(client)
+    answer = other_client.post(
+        f"/v1/spaces/{other}/entitlement", {"store": "apple", "jws": jws}, format="json"
+    )
+    assert answer.status_code == 409
+    assert Entitlement.objects.get().space_id == S
+
+
+def test_a_purchase_never_changes_environment(
+    space_admin: APIClient, apple_api: AppleApi, authority: Authority
+) -> None:
+    """The same original transaction id, once Production and once Sandbox: refused."""
+    assert _post(space_admin, authority.sign(_subscribed(apple_api))).status_code == 200
+    sandbox = _subscribed(apple_api, environment="Sandbox")
+    assert _post(space_admin, authority.sign(sandbox)).status_code == 400
+    assert Entitlement.objects.get().sandbox is False
 
 
 def test_a_production_purchase_is_refused_by_a_sandbox_relay(
     space_admin: APIClient, apple_api: AppleApi, authority: Authority, settings: Any
 ) -> None:
+    """``RELAY_APPLE_ACCEPT_SANDBOX`` (true here) changes nothing on a Sandbox relay."""
     settings.RELAY_APPLE_ENVIRONMENT = "Sandbox"
     settings.RELAY_APPLE_APP_ID = ""
     tx = _subscribed(apple_api)
-    assert _post(space_admin, authority.sign(tx)).status_code == 400
+    answer = _post(space_admin, authority.sign(tx))
+    assert answer.status_code == 400
+    assert answer.json() == OTHER_ENVIRONMENT
+    assert apple_api.calls == []
     sandbox = _subscribed(apple_api, environment="Sandbox")
     answer = _post(space_admin, authority.sign(sandbox))
     assert answer.status_code == 200, answer.content
-    assert apple_api.calls[-1].startswith("https://api.storekit-sandbox.apple.com/")
+    assert apple_api.calls[-1].startswith(SANDBOX_API)
+    assert Entitlement.objects.get().sandbox is True
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("environment", "sandbox"), [("Sandbox", True), ("Production", False)])
+def test_the_migration_marks_the_purchases_a_sandbox_relay_kept(
+    space_admin: APIClient,
+    apple_api: AppleApi,
+    authority: Authority,
+    settings: Any,
+    environment: str,
+    sandbox: bool,
+) -> None:
+    """Before the column, a Sandbox relay kept Sandbox purchases only, and a Production relay
+    Production ones only."""
+    assert _post(space_admin, authority.sign(_subscribed(apple_api))).status_code == 200
+    before = [("entitlement", "0001_initial")]
+    MigrationExecutor(connection).migrate(before)
+    settings.RELAY_APPLE_ENVIRONMENT = environment
+    executor = MigrationExecutor(connection)
+    executor.migrate(executor.loader.graph.leaf_nodes("entitlement"))
+    assert Entitlement.objects.get().sandbox is sandbox
 
 
 def test_an_expired_purchase_is_attached_as_expired(
@@ -391,8 +522,10 @@ def test_a_notification_older_than_the_last_check_changes_nothing(
 
 @pytest.mark.parametrize("forgery", ["impostor", "bundle", "environment", "broken"])
 def test_a_forged_notification_writes_nothing(
-    client: APIClient, attached: Entitlement, authority: Authority, forgery: str
+    client: APIClient, attached: Entitlement, authority: Authority, forgery: str, settings: Any
 ) -> None:
+    # A Sandbox notification is refused only by a relay that does not take the Sandbox.
+    settings.RELAY_APPLE_ACCEPT_SANDBOX = False
     tx = transaction(expires=now())
     later = now() + timedelta(seconds=5)
     if forgery == "impostor":
@@ -408,6 +541,151 @@ def test_a_forged_notification_writes_nothing(
         signed = f"{head}.{payload}.{sig[::-1]}"
     answer = _notify(client, signed)
     assert answer.status_code == 400
+    assert Entitlement.objects.get().state == "active"
+
+
+SANDBOX_ORIGINAL = "2000000000000002"
+
+
+@pytest.fixture
+def both(
+    space_admin: APIClient, apple_api: AppleApi, authority: Authority, client: APIClient
+) -> tuple[Entitlement, Entitlement]:
+    """A Production entitlement (the space of the vectors) and a Sandbox one (another
+    space)."""
+    assert _post(space_admin, authority.sign(_subscribed(apple_api))).status_code == 200
+    tx = _subscribed(apple_api, environment="Sandbox", original=SANDBOX_ORIGINAL)
+    other, other_client = new_space(client)
+    answer = other_client.post(
+        f"/v1/spaces/{other}/entitlement",
+        {"store": "apple", "jws": authority.sign(tx)},
+        format="json",
+    )
+    assert answer.status_code == 200, answer.content
+    return Entitlement.objects.get(sandbox=False), Entitlement.objects.get(sandbox=True)
+
+
+def _sandbox_expired(authority: Authority, original: str) -> str:
+    """An EXPIRED notification of the Sandbox, as Apple sends it: no ``appAppleId``."""
+    return notification(
+        authority,
+        "EXPIRED",
+        transaction(original=original, expires=now(), environment="Sandbox"),
+        status=2,
+        signed=now() + timedelta(seconds=5),
+        environment="Sandbox",
+        app_id=None,
+    )
+
+
+def test_a_sandbox_notification_changes_the_sandbox_entitlement_only(
+    client: APIClient,
+    both: tuple[Entitlement, Entitlement],
+    authority: Authority,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    production, sandbox = both
+    assert _notify(client, _sandbox_expired(authority, SANDBOX_ORIGINAL)).status_code == 200
+    assert Entitlement.objects.get(pk=sandbox.pk).state == "expired"
+    assert Entitlement.objects.get(pk=production.pk).state == "active"
+    assert "App Store: sandbox notification accepted." in caplog.messages
+    logged = "\n".join(caplog.messages)
+    for secret in (SANDBOX_ORIGINAL, sandbox.purchase, sandbox.space_id, MONTHLY):
+        assert secret not in logged
+
+
+def test_a_notification_of_the_other_environment_is_ignored(
+    client: APIClient,
+    both: tuple[Entitlement, Entitlement],
+    authority: Authority,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A Sandbox notification about the Production purchase, and a Production one about the
+    Sandbox purchase: 200, nothing changes."""
+    caplog.set_level(logging.DEBUG)
+    production, sandbox = both
+    assert _notify(client, _sandbox_expired(authority, ORIGINAL)).status_code == 200
+    production_about_sandbox = notification(
+        authority,
+        "EXPIRED",
+        transaction(original=SANDBOX_ORIGINAL, expires=now()),
+        status=2,
+        signed=now() + timedelta(seconds=5),
+    )
+    assert _notify(client, production_about_sandbox).status_code == 200
+    assert Entitlement.objects.get(pk=production.pk).state == "active"
+    assert Entitlement.objects.get(pk=sandbox.pk).state == "active"
+    ignored = "A store notification of the other environment was ignored."
+    assert caplog.messages.count(ignored) == 2
+    logged = "\n".join(caplog.messages)
+    for secret in (ORIGINAL, SANDBOX_ORIGINAL, production.purchase, sandbox.purchase):
+        assert secret not in logged
+
+
+def test_a_sandbox_notification_with_a_production_transaction_is_ignored(
+    client: APIClient, both: tuple[Entitlement, Entitlement], authority: Authority
+) -> None:
+    """The transaction of a notification is verified in the notification's environment."""
+    production, _ = both
+    signed = notification(
+        authority,
+        "EXPIRED",
+        transaction(expires=now()),  # Production
+        status=2,
+        signed=now() + timedelta(seconds=5),
+        environment="Sandbox",
+        app_id=None,
+    )
+    assert _notify(client, signed).status_code == 200
+    assert Entitlement.objects.get(pk=production.pk).state == "active"
+
+
+def test_a_sandbox_notification_is_refused_when_the_relay_does_not_accept_them(
+    client: APIClient, both: tuple[Entitlement, Entitlement], authority: Authority, settings: Any
+) -> None:
+    _, sandbox = both
+    settings.RELAY_APPLE_ACCEPT_SANDBOX = False
+    answer = _notify(client, _sandbox_expired(authority, SANDBOX_ORIGINAL))
+    assert answer.status_code == 400
+    assert Entitlement.objects.get(pk=sandbox.pk).state == "active"
+
+
+def test_a_sandbox_notification_of_another_bundle_is_refused(
+    client: APIClient, both: tuple[Entitlement, Entitlement], authority: Authority
+) -> None:
+    _, sandbox = both
+    signed = notification(
+        authority,
+        "EXPIRED",
+        transaction(original=SANDBOX_ORIGINAL, expires=now(), environment="Sandbox"),
+        status=2,
+        signed=now() + timedelta(seconds=5),
+        environment="Sandbox",
+        app_id=None,
+        bundle="com.example.other",
+    )
+    answer = _notify(client, signed)
+    assert answer.status_code == 400
+    assert answer.json()["detail"] == "the purchase is not of this app"
+    assert Entitlement.objects.get(pk=sandbox.pk).state == "active"
+
+
+def test_a_production_notification_without_the_app_id_is_refused(
+    client: APIClient, attached: Entitlement, authority: Authority
+) -> None:
+    """The Sandbox fallback for a missing app id takes Sandbox notifications only."""
+    signed = notification(
+        authority,
+        "EXPIRED",
+        transaction(expires=now()),
+        status=2,
+        signed=now() + timedelta(seconds=5),
+        app_id=None,
+    )
+    answer = _notify(client, signed)
+    assert answer.status_code == 400
+    assert answer.json()["detail"] == "the purchase is not of this app"
     assert Entitlement.objects.get().state == "active"
 
 

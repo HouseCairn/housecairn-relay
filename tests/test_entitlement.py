@@ -48,14 +48,24 @@ BLOB = "AAAAAAAAAAAAAAAAAAAAAA"
 
 
 def test_the_table_has_the_columns_of_adr_0006() -> None:
-    """Store, hash of the purchase, product, expiry, state, last check, and the space it
-    pays for: nothing else (no price, currency, country, account or receipt)."""
+    """Store, hash of the purchase, product, expiry, state, last check, Apple's Sandbox or
+    not, and the space it pays for: nothing else (no price, currency, country, account or
+    receipt)."""
     with connection.cursor() as cursor:
         columns = {
             c.name
             for c in connection.introspection.get_table_description(cursor, "relay_entitlement")
         }
-    assert columns == {"space_id", "store", "purchase", "product", "expires", "state", "checked_at"}
+    assert columns == {
+        "space_id",
+        "store",
+        "purchase",
+        "product",
+        "expires",
+        "state",
+        "checked_at",
+        "sandbox",
+    }
 
 
 def _upload_all(member: APIClient) -> list[int]:
@@ -389,6 +399,7 @@ GOOGLE_SET = {
         ),
         ({"RELAY_APPLE_ENVIRONMENT": "Xcode"}, "neither Production nor Sandbox"),
         ({"RELAY_APPLE_APP_ID": "12ab"}, "RELAY_APPLE_APP_ID is not a number"),
+        ({"RELAY_APPLE_ACCEPT_SANDBOX": "maybe"}, "RELAY_APPLE_ACCEPT_SANDBOX is neither"),
     ],
 )
 def test_the_settings_refuse_to_load(variables: dict[str, str], message: str) -> None:
@@ -405,6 +416,8 @@ def test_the_settings_refuse_to_load(variables: dict[str, str], message: str) ->
         {"RELAY_REQUIRE_ENTITLEMENT": "false", "RELAY_APPLE_KEY_FILE": "/run/k.p8"},
         {"RELAY_REQUIRE_ENTITLEMENT": "true", **APPLE_SET},
         {"RELAY_REQUIRE_ENTITLEMENT": "true", **GOOGLE_SET},
+        {"RELAY_REQUIRE_ENTITLEMENT": "true", **APPLE_SET, "RELAY_APPLE_ACCEPT_SANDBOX": "false"},
+        {"RELAY_APPLE_ACCEPT_SANDBOX": " TRUE "},
         {
             "RELAY_REQUIRE_ENTITLEMENT": "true",
             **{k: v for k, v in APPLE_SET.items() if k != "RELAY_APPLE_APP_ID"},
