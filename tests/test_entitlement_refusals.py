@@ -260,6 +260,11 @@ def _api_refuses(code: int) -> Callable[..., tuple[Any, str]]:
     return case
 
 
+def _no_original(api: AppleApi, authority: Authority, client: APIClient) -> tuple[Any, str]:
+    jws = authority.sign(transaction(original="not-a-number"))
+    return _apple(client, jws), jws
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -275,6 +280,7 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("certificate status", _certificate_status, 503, "certificate_status"),
     ("api 400", _api_refuses(400), 400, "unknown_purchase"),
     ("api 404", _api_refuses(404), 400, "unknown_purchase"),
+    ("no original transaction id", _no_original, 400, "transaction"),
 ]
 
 
