@@ -434,6 +434,14 @@ def test_a_notification_of_a_store_off_is_a_404_logged_as_such(
     _assert_refused(caplog, answer, 404, "apple", "store_off")
 
 
+def test_a_google_notification_of_a_store_off_is_a_404_logged_as_such(
+    client: APIClient, apple_api: AppleApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING)
+    answer = client.post("/v1/stores/google", {}, format="json", HTTP_AUTHORIZATION="Bearer a.b.c")
+    _assert_refused(caplog, answer, 404, "google", "store_off")
+
+
 # At start ---------------------------------------------------------------------------------
 
 
