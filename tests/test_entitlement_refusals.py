@@ -215,6 +215,15 @@ def _other_environment(api: AppleApi, authority: Authority, client: APIClient) -
         return _apple(client, jws), jws
 
 
+def _environment_changed(api: AppleApi, authority: Authority, client: APIClient) -> tuple[Any, str]:
+    """The same purchase, attached in Production, then sent again as a Sandbox one."""
+    assert _apple(client, authority.sign(_subscribed(api))).status_code == 200
+    tx = transaction(environment="Sandbox")
+    api.statuses[ORIGINAL] = (1, tx, renewal(environment="Sandbox"))
+    jws = authority.sign(tx)
+    return _apple(client, jws), jws
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -225,6 +234,7 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("other space", _other_space, 409, "other_space"),
     ("malformed", _malformed, 400, "malformed"),
     ("other environment", _other_environment, 400, "environment"),
+    ("environment changed", _environment_changed, 400, "environment_changed"),
 ]
 
 
