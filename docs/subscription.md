@@ -31,9 +31,14 @@ Any other product is refused (400). Price and trial are set in the stores only.
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `POST /v1/spaces/{s}/entitlement` (token of the space) | `{"store": "apple", "jws": "<signedTransactionInfo>"}` or `{"store": "google", "product": "familysync", "token": "<purchaseToken>"}` | 200 `{"state", "expires"}`; 400 when the purchase does not verify; 409 when it pays for another space; 503 when the store cannot be reached |
-| `POST /v1/stores/apple` | App Store Server Notification V2 (`{"signedPayload"}`) | 200; 400 when it does not verify |
-| `POST /v1/stores/google` | Pub/Sub push of a Real-time developer notification, with its OIDC token | 200; 401 without the token, 403 when it does not verify |
+| `POST /v1/spaces/{s}/entitlement` (token of the space) | `{"store": "apple", "jws": "<signedTransactionInfo>"}` or `{"store": "google", "product": "familysync", "token": "<purchaseToken>"}` | 200 `{"state", "expires"}`; 400 when the purchase does not verify, or names a store that is not `apple` or `google`; 409 when it pays for another space; 503 `unavailable` when the store cannot be reached, or when this relay cannot check that store's purchases (its credentials are not set, or cannot be used) |
+| `POST /v1/stores/apple` | App Store Server Notification V2 (`{"signedPayload"}`) | 200; 400 when it does not verify; 503 when it cannot be checked now |
+| `POST /v1/stores/google` | Pub/Sub push of a Real-time developer notification, with its OIDC token | 200; 401 without the token, 403 when it does not verify; 503 when it cannot be checked now |
+
+A 400 refuses the purchase for good; a 503 is the relay's own trouble, and the app keeps the
+purchase pending in the store and sends it again the next time it opens. A relay that
+requires the subscription with the credentials of one store only answers 503 to purchases of
+the other, and says so in its log at start (see [Reading a refusal](#reading-a-refusal)).
 
 The same purchase sent again by the same space (a restore on a new phone) answers 200 and
 changes only its state. The store routes take no token of a space and have no rate limit per
@@ -89,6 +94,47 @@ number of times, after which they expire, and the space then follows the `expire
 any other. To close it, set `RELAY_APPLE_ACCEPT_SANDBOX=false`: Sandbox purchases are then
 refused (400) as before, and Sandbox notifications too. A relay with
 `RELAY_APPLE_ENVIRONMENT=Sandbox` takes Sandbox purchases only, whatever this setting.
+
+## Reading a refusal
+
+Every refusal of the three routes above writes one `WARNING` line to the relay's log (the
+container's standard error), with the store and a short reason that does not change from one
+version to the next:
+
+```
+Purchase refused: store=apple reason=store_off status=503
+Store notification refused: store=google reason=oidc_token status=403
+```
+
+The line never holds a value of the request: no signed transaction, purchase token,
+transaction id, space id or address (`tests/test_entitlement_refusals.py`). `store` is
+`apple`, `google`, or `-` when the request names no store of the protocol or is refused
+before its body is read.
+
+| Reason | Status | What it means |
+| --- | --- | --- |
+| `store_off` | 503 (purchase), 404 (notification) | The relay has not the credentials of that store (`RELAY_APPLE_*` or `RELAY_GOOGLE_*` not set), or does not require the subscription (notification). Set them, see [Setting up the hosted relay](#setting-up-the-hosted-relay). |
+| `store_credentials` | 503 | The credentials are set but cannot be used: the `.p8` or JSON key file is missing, unreadable or not a key. The log also says `The App Store is off` or `Google Play is off`. |
+| `store_api_unavailable` | 503 | The store's API (or Google's OAuth server or OIDC keys) could not be reached, or answered an error of its own. |
+| `certificate_status` | 503 | The revocation status (OCSP) of Apple's certificate could not be checked. |
+| `store_unknown` | 400 | The body names no store of the protocol. |
+| `malformed` | 400 | The body, or a value in it, is not of the protocol's form. |
+| `signature` | 400 | The signed transaction, renewal information or notification does not verify. |
+| `environment` | 400 | An App Store purchase of another environment than the relay's (a Sandbox purchase with `RELAY_APPLE_ACCEPT_SANDBOX=false`). |
+| `environment_changed` | 400 | The purchase is already attached to the space in the other environment. |
+| `app` | 400 | A purchase or a notification of another app (bundle id, Apple id). |
+| `product` | 400 | Not a product of the subscription (see [Products](#products)). |
+| `not_subscription` | 400 | An App Store purchase that is not an auto-renewable subscription. |
+| `transaction` | 400 | An App Store transaction without an original transaction id. |
+| `unknown_purchase` | 400 | The store does not know the purchase. |
+| `other_purchase` | 400 | The App Store answered about another purchase than the one sent. |
+| `not_paid` | 400 | A Google Play purchase that is pending, or in a state not known yet. |
+| `other_space` | 409 | The purchase pays for another space. |
+| `not_of_space`, `space_gone` | 403 | The token is not one of the space, or the space was deleted meanwhile. |
+| `no_token`, `oidc_token` | 401, 403 | A Google push without its OIDC token, or with one that does not verify. |
+
+Django also logs `Bad Request:`, `Forbidden:` or `Service Unavailable:` with the path of each
+such answer; the line above is the one that says why.
 
 ## States
 
@@ -149,4 +195,6 @@ a repository.
 
 Then set `RELAY_REQUIRE_ENTITLEMENT=true`. The relay refuses to start when it requires the
 subscription without the complete credentials of at least one store, or with a store set in
-part.
+part. With one store only, it starts and logs, at each start, `The subscription is required,
+but App Store is off` (or `Google Play`): purchases of that store are answered 503 until its
+credentials are set.

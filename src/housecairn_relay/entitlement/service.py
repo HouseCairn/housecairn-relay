@@ -9,9 +9,8 @@ from datetime import datetime
 from django.db import IntegrityError, transaction
 
 from housecairn_relay.models import Space
-from housecairn_relay.wire import Rejected
 
-from .common import Verified
+from .common import Refused, Verified
 from .models import Entitlement
 
 logger = logging.getLogger(__name__)
@@ -48,7 +47,10 @@ def attach(space_id: str, verified: Verified, now: datetime) -> Entitlement:
                 space_id=space_id, store=verified.store, purchase__in=hashes
             ).exclude(sandbox=verified.sandbox)
             if moved.exists():  # a purchase never changes environment
-                raise Rejected("the purchase is not of the environment it was attached in")
+                raise Refused(
+                    "the purchase is not of the environment it was attached in",
+                    "environment_changed",
+                )
             row, _ = Entitlement.objects.update_or_create(
                 space=space,
                 defaults={

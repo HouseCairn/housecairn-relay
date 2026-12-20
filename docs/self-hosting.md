@@ -134,7 +134,9 @@ The limits are announced to the phones by `GET /v1/info`.
 **Nothing to do for the subscription on your own relay.** `RELAY_REQUIRE_ENTITLEMENT` is off
 by default: every space uploads, nothing is ever deleted for want of a purchase, no store is
 called, and the app takes your relay at no cost. The `RELAY_APPLE_*` and `RELAY_GOOGLE_*`
-variables are for the hosted relay ([subscription](subscription.md)).
+variables are for the hosted relay ([subscription](subscription.md)); on such a relay, each
+refused purchase or store notification is logged with its reason
+([Reading a refusal](subscription.md#reading-a-refusal)).
 
 ## Reverse proxy
 

@@ -50,7 +50,7 @@ from django.conf import settings
 from housecairn_relay.wire import Rejected
 
 from . import config
-from .common import Unavailable, Verified, digest, text
+from .common import Refused, Unavailable, Verified, digest, text
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +133,9 @@ def _tools(
         return _build(environment or _environment())
     except (OSError, ValueError, TypeError):  # never the message: it may quote the key
         logger.warning("The App Store is off: the API key file cannot be used.")
-        raise Unavailable("the App Store credentials cannot be used") from None
+        raise Unavailable(
+            "the App Store credentials cannot be used", reason="store_credentials"
+        ) from None
 
 
 def _build(environment: Environment) -> tuple[SignedDataVerifier, AppStoreServerAPIClient]:
@@ -201,12 +203,14 @@ def _verify[T](
 
 def _refused(exc: VerificationException) -> Exception:
     if exc.status == VerificationStatus.RETRYABLE_VERIFICATION_FAILURE:
-        return Unavailable("the certificate status could not be checked")
+        return Unavailable(
+            "the certificate status could not be checked", reason="certificate_status"
+        )
     if exc.status == VerificationStatus.INVALID_ENVIRONMENT:
-        return Rejected("the purchase is not of this relay's environment")
+        return Refused("the purchase is not of this relay's environment", "environment")
     if exc.status == VerificationStatus.INVALID_APP_IDENTIFIER:
-        return Rejected("the purchase is not of this app")
-    return Rejected("the purchase does not verify")
+        return Refused("the purchase is not of this app", "app")
+    return Refused("the purchase does not verify", "signature")
 
 
 def _transaction(
@@ -223,16 +227,18 @@ def _transaction(
         )
     except VerificationException as exc:
         raise _refused(exc) from None
+    except Unavailable:  # the credentials cannot be used: this relay's setting, to retry
+        raise
     except Exception:  # a payload of the wrong shape: the library's converter refuses it
-        raise Rejected("the purchase does not verify") from None
+        raise Refused("the purchase does not verify", "signature") from None
     if transaction.productId not in PRODUCTS:
-        raise Rejected("the product is not the subscription of this app")
+        raise Refused("the product is not the subscription of this app", "product")
     if transaction.type != Type.AUTO_RENEWABLE_SUBSCRIPTION:
-        raise Rejected("the purchase is not a subscription")
+        raise Refused("the purchase is not a subscription", "not_subscription")
     if not isinstance(transaction.originalTransactionId, str) or not (
         transaction.originalTransactionId.isdecimal()
     ):
-        raise Rejected("the purchase has no original transaction id")
+        raise Refused("the purchase has no original transaction id", "transaction")
     return transaction, found
 
 
@@ -245,7 +251,7 @@ def _renewal(jws: str | None, environment: Environment) -> JWSRenewalInfoDecoded
     except VerificationException as exc:
         raise _refused(exc) from None
     except Exception:
-        raise Rejected("the renewal information does not verify") from None
+        raise Refused("the renewal information does not verify", "signature") from None
 
 
 def _moment(milliseconds: int | None) -> datetime | None:
@@ -286,7 +292,7 @@ def check_purchase(jws: object, now: datetime) -> Verified:
         answer = client.get_all_subscription_statuses(original)
     except APIException as exc:
         if exc.http_status_code in (400, 404):
-            raise Rejected("the App Store does not know this purchase") from None
+            raise Refused("the App Store does not know this purchase", "unknown_purchase") from None
         raise Unavailable(f"the App Store Server API answered {exc.http_status_code}") from None
     except (requests.RequestException, OSError, ValueError):
         raise Unavailable("the App Store Server API could not be reached") from None
@@ -296,7 +302,7 @@ def check_purchase(jws: object, now: datetime) -> Verified:
                 continue
             latest, _ = _transaction(item.signedTransactionInfo, environment)
             if latest.originalTransactionId != original:
-                raise Rejected("the App Store answered another purchase")
+                raise Refused("the App Store answered another purchase", "other_purchase")
             renewal = _renewal(item.signedRenewalInfo, environment)
             state, expires = state_of(item.status, latest, renewal, now)
             sandbox = _sandbox(environment)
@@ -305,7 +311,7 @@ def check_purchase(jws: object, now: datetime) -> Verified:
             return Verified(
                 STORE, digest(original), str(latest.productId), state, expires, sandbox=sandbox
             )
-    raise Rejected("the App Store does not know this purchase")
+    raise Refused("the App Store does not know this purchase", "unknown_purchase")
 
 
 def _sandbox(environment: Environment) -> bool:
@@ -325,8 +331,10 @@ def notification(payload: object, now: datetime) -> tuple[Verified, datetime] | 
         )
     except VerificationException as exc:
         raise _refused(exc) from None
+    except Unavailable:
+        raise
     except Exception:
-        raise Rejected("the notification does not verify") from None
+        raise Refused("the notification does not verify", "signature") from None
     sandbox = _sandbox(environment)
     if sandbox and _environment() == Environment.PRODUCTION:
         logger.info("App Store: sandbox notification accepted.")

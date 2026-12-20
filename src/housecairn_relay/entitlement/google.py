@@ -37,7 +37,7 @@ from django.conf import settings
 from housecairn_relay.wire import Rejected
 
 from . import config
-from .common import Unavailable, Verified, digest, text
+from .common import Refused, Unavailable, Verified, digest, text
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,9 @@ def _account() -> _Account:
                 _accounts[path] = _Account(info)
             except (OSError, ValueError, KeyError, TypeError):  # never the message
                 logger.warning("Google Play is off: the service account file cannot be used.")
-                raise Unavailable("the Google Play credentials cannot be used") from None
+                raise Unavailable(
+                    "the Google Play credentials cannot be used", reason="store_credentials"
+                ) from None
         return _accounts[path]
 
 
@@ -185,7 +187,7 @@ def subscription(token: str) -> dict[str, Any]:
     """``purchases.subscriptionsv2.get`` of ``token``, for the package of the relay."""
     answer = _call("GET", _url(token))
     if answer.status_code in (400, 404, 410):
-        raise Rejected("Google Play does not know this purchase")
+        raise Refused("Google Play does not know this purchase", "unknown_purchase")
     if answer.status_code != 200:
         raise Unavailable(f"Google Play answered {answer.status_code}")
     try:
@@ -215,7 +217,7 @@ def state_of(body: dict[str, Any], now: datetime) -> tuple[str, datetime | None,
         if end is not None and (expires is None or end > expires):
             expires, product = end, f"{PRODUCT}:{plan}"
     if not product:
-        raise Rejected("the product is not the subscription of this app")
+        raise Refused("the product is not the subscription of this app", "product")
     state = body.get("subscriptionState")
     if state == "SUBSCRIPTION_STATE_ACTIVE":
         return "active", expires, product
@@ -230,14 +232,15 @@ def state_of(body: dict[str, Any], now: datetime) -> tuple[str, datetime | None,
         "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED",
     ):
         return "expired", expires, product
-    raise Rejected("the purchase is not paid")  # pending, or a state not known yet
+    # Pending, or a state not known yet.
+    raise Refused("the purchase is not paid", "not_paid")
 
 
 def check_purchase(product: object, token: object, now: datetime) -> tuple[Verified, bool]:
     """``POST …/entitlement`` with ``{"store": "google", "product", "token"}``; also whether
     the purchase waits for its acknowledgement."""
     if product != PRODUCT:
-        raise Rejected("the product is not the subscription of this app")
+        raise Refused("the product is not the subscription of this app", "product")
     clear = _token(token)
     body = subscription(clear)
     state, expires, name = state_of(body, now)
