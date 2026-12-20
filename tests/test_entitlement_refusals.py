@@ -249,6 +249,17 @@ def _certificate_status(api: AppleApi, authority: Authority, client: APIClient) 
         return _apple(client, jws), jws
 
 
+def _api_refuses(code: int) -> Callable[..., tuple[Any, str]]:
+    """The App Store Server API answers ``code``: it does not know the purchase."""
+
+    def case(api: AppleApi, authority: Authority, client: APIClient) -> tuple[Any, str]:
+        jws = authority.sign(_subscribed(api))
+        api.status_code = code
+        return _apple(client, jws), jws
+
+    return case
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -262,6 +273,8 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("environment changed", _environment_changed, 400, "environment_changed"),
     ("other purchase", _other_purchase, 400, "other_purchase"),
     ("certificate status", _certificate_status, 503, "certificate_status"),
+    ("api 400", _api_refuses(400), 400, "unknown_purchase"),
+    ("api 404", _api_refuses(404), 400, "unknown_purchase"),
 ]
 
 
