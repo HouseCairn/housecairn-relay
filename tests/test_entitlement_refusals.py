@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from appstoreserverlibrary.signed_data_verifier import (
+    SignedDataVerifier,
+    VerificationException,
+    VerificationStatus,
+)
 from django.apps import apps
 from django.test import override_settings
 from rest_framework.test import APIClient
@@ -232,6 +237,18 @@ def _other_purchase(api: AppleApi, authority: Authority, client: APIClient) -> t
     return _apple(client, jws), jws
 
 
+def _certificate_status(api: AppleApi, authority: Authority, client: APIClient) -> tuple[Any, str]:
+    """The revocation status of the chain could not be checked (OCSP): to retry."""
+
+    def retry(self: SignedDataVerifier, signed: str) -> Any:
+        raise VerificationException(VerificationStatus.RETRYABLE_VERIFICATION_FAILURE)
+
+    jws = authority.sign(_subscribed(api))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SignedDataVerifier, "verify_and_decode_signed_transaction", retry)
+        return _apple(client, jws), jws
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -244,6 +261,7 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("other environment", _other_environment, 400, "environment"),
     ("environment changed", _environment_changed, 400, "environment_changed"),
     ("other purchase", _other_purchase, 400, "other_purchase"),
+    ("certificate status", _certificate_status, 503, "certificate_status"),
 ]
 
 
