@@ -24,8 +24,9 @@ from django.test import override_settings
 from rest_framework.test import APIClient
 
 from conftest import ENTITLEMENT, SPACE, b64, new_space
-from housecairn_relay.entitlement import config
+from housecairn_relay.entitlement import config, service
 from housecairn_relay.entitlement.models import Entitlement
+from housecairn_relay.models import Space
 from stores import (
     ORIGINAL,
     AppleApi,
@@ -162,6 +163,24 @@ def test_a_store_unknown_to_the_protocol_stays_a_400(
     assert "other" not in _lines(caplog)[-1].getMessage()
 
 
+def test_a_token_of_another_space_is_logged_without_a_store(
+    space_admin: APIClient,
+    apple_api: AppleApi,
+    authority: Authority,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Refused before the body is read: neither the store nor the space is named."""
+    caplog.set_level(logging.DEBUG)
+    other, other_client = new_space(APIClient())
+    jws = authority.sign(_subscribed(apple_api))
+    answer = _apple(other_client, jws)
+    _assert_refused(caplog, answer, 403, "-", "not_of_space")
+    text = "\n".join(f"{r.getMessage()} {r.args!r}" for r in _lines(caplog))
+    for value in (jws, ORIGINAL, b64(SPACE), other, ADDRESS):
+        assert value not in text
+    assert apple_api.calls == []
+
+
 # Each refusal, its reason, and nothing of the request -------------------------------------
 
 
@@ -265,6 +284,20 @@ def _no_original(api: AppleApi, authority: Authority, client: APIClient) -> tupl
     return _apple(client, jws), jws
 
 
+def _space_gone(api: AppleApi, authority: Authority, client: APIClient) -> tuple[Any, str]:
+    """The space is deleted after its token was checked, before the purchase is attached."""
+    attach = service.attach
+
+    def deleted_first(space_id: str, verified: Any, now: Any) -> Any:
+        Space.objects.filter(id=space_id).delete()
+        return attach(space_id, verified, now)
+
+    jws = authority.sign(_subscribed(api))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(service, "attach", deleted_first)
+        return _apple(client, jws), jws
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -281,6 +314,7 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("api 400", _api_refuses(400), 400, "unknown_purchase"),
     ("api 404", _api_refuses(404), 400, "unknown_purchase"),
     ("no original transaction id", _no_original, 400, "transaction"),
+    ("space gone", _space_gone, 403, "space_gone"),
 ]
 
 
