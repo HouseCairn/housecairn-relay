@@ -96,6 +96,22 @@ def google_ready(settings: Mapping[str, object]) -> bool:
     return all(_set(settings, name) for name in google_names())
 
 
+def stores_off(settings: Mapping[str, object]) -> tuple[str, ...]:
+    """On a relay that requires the subscription, the stores whose credentials are not set:
+    their purchases are answered 503 ``unavailable``. A relay with none is refused at start
+    (:func:`refusal`), so this names one store at most when the relay runs."""
+    if not settings.get("RELAY_REQUIRE_ENTITLEMENT"):
+        return ()
+    return tuple(
+        store
+        for store, ready in (
+            ("App Store", apple_ready(settings)),
+            ("Google Play", google_ready(settings)),
+        )
+        if not ready
+    )
+
+
 def refusal(settings: Mapping[str, object]) -> str:
     """Why the relay must not start with these settings, or ``""``."""
     environment = settings.get("RELAY_APPLE_ENVIRONMENT")

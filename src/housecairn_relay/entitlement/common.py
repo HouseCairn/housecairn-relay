@@ -12,9 +12,33 @@ from django.http import HttpRequest
 
 from housecairn_relay.wire import Rejected
 
+# The short reasons the relay logs with a refusal (docs/subscription.md): stable words, so
+# that an operator can grep them, and never a value of the request.
+MALFORMED = "malformed"
+STORE_API_UNAVAILABLE = "store_api_unavailable"
+
 
 class Unavailable(Exception):  # noqa: N818 -- the store did not answer: 503, to retry
     """The store could not be reached or answered an error of its own."""
+
+    def __init__(self, detail: str, reason: str = STORE_API_UNAVAILABLE) -> None:
+        super().__init__(detail)
+        self.reason = reason
+
+
+class Refused(Rejected):
+    """A purchase or a notification the store's answer refuses (400), with its reason."""
+
+    def __init__(self, detail: str, reason: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+
+
+def reason(exc: Exception) -> str:
+    """The reason logged for ``exc``: a :class:`Rejected` without one is a request that is
+    not of the protocol's form."""
+    value = getattr(exc, "reason", MALFORMED)
+    return value if isinstance(value, str) else MALFORMED
 
 
 @dataclass(frozen=True)
