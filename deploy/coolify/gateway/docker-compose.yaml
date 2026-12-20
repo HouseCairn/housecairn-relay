@@ -15,7 +15,7 @@
 services:
   gateway:
     # The same image as deploy/coolify/relay/docker-compose.yaml, pinned by its digest.
-    image: ghcr.io/housecairn/housecairn-relay:edge@sha256:de70a80af247e51c46661fad4333efdd2671704a9122c52727fc0864a0c13794
+    image: ghcr.io/housecairn/housecairn-relay:edge@sha256:3761644e1dacad2929f0688c92681be9586d23402e201b1e6ea0d0ddac491255
     # The digest cannot move: pull only when the image is missing.
     pull_policy: missing
     restart: unless-stopped
