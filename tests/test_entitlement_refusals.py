@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.test import override_settings
 from rest_framework.test import APIClient
 
 from conftest import ENTITLEMENT, SPACE, b64, new_space
@@ -208,6 +209,12 @@ def _malformed(api: AppleApi, authority: Authority, client: APIClient) -> tuple[
     return answer, ""
 
 
+def _other_environment(api: AppleApi, authority: Authority, client: APIClient) -> tuple[Any, str]:
+    jws = authority.sign(_subscribed(api, environment="Sandbox"))
+    with override_settings(RELAY_APPLE_ACCEPT_SANDBOX=False):
+        return _apple(client, jws), jws
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -217,6 +224,7 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("api down", _api_down, 503, "store_api_unavailable"),
     ("other space", _other_space, 409, "other_space"),
     ("malformed", _malformed, 400, "malformed"),
+    ("other environment", _other_environment, 400, "environment"),
 ]
 
 
