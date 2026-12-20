@@ -224,6 +224,14 @@ def _environment_changed(api: AppleApi, authority: Authority, client: APIClient)
     return _apple(client, jws), jws
 
 
+def _other_purchase(api: AppleApi, authority: Authority, client: APIClient) -> tuple[Any, str]:
+    """Apple's status of this purchase carries the transaction of another one."""
+    sent = transaction()
+    api.statuses[ORIGINAL] = (1, transaction(original="2000000000000002"), renewal())
+    jws = authority.sign(sent)
+    return _apple(client, jws), jws
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -235,6 +243,7 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("malformed", _malformed, 400, "malformed"),
     ("other environment", _other_environment, 400, "environment"),
     ("environment changed", _environment_changed, 400, "environment_changed"),
+    ("other purchase", _other_purchase, 400, "other_purchase"),
 ]
 
 
