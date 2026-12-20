@@ -33,7 +33,9 @@ from stores import (
     Authority,
     GoogleFake,
     google_purchase,
+    millis,
     notification,
+    now,
     purchase_token,
     renewal,
     transaction,
@@ -298,6 +300,23 @@ def _space_gone(api: AppleApi, authority: Authority, client: APIClient) -> tuple
         return _apple(client, jws), jws
 
 
+def _transaction_of_wrong_shape(
+    api: AppleApi, authority: Authority, client: APIClient
+) -> tuple[Any, str]:
+    """Signed by the chain, but not a transaction the library can read."""
+    jws = authority.sign(_subscribed(api) | {"expiresDate": "soon"})
+    return _apple(client, jws), jws
+
+
+def _renewal_of_wrong_shape(
+    api: AppleApi, authority: Authority, client: APIClient
+) -> tuple[Any, str]:
+    tx = transaction()
+    api.statuses[ORIGINAL] = (1, tx, renewal() | {"gracePeriodExpiresDate": "soon"})
+    jws = authority.sign(tx)
+    return _apple(client, jws), jws
+
+
 APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("forged", _forged, 400, "signature"),
     ("other app", _other_app, 400, "app"),
@@ -315,6 +334,8 @@ APPLE_CASES: list[tuple[str, Callable[..., tuple[Any, str]], int, str]] = [
     ("api 404", _api_refuses(404), 400, "unknown_purchase"),
     ("no original transaction id", _no_original, 400, "transaction"),
     ("space gone", _space_gone, 403, "space_gone"),
+    ("transaction of wrong shape", _transaction_of_wrong_shape, 400, "signature"),
+    ("renewal of wrong shape", _renewal_of_wrong_shape, 400, "signature"),
 ]
 
 
@@ -424,6 +445,19 @@ def test_store_notification_refusals_are_logged_with_their_reason(
     for value in (forged, bad, *forged.split("."), *bad.split(".")):
         if len(value) >= 8:
             assert value not in text
+
+
+def test_a_notification_of_wrong_shape_is_logged_as_a_signature_refusal(
+    client: APIClient, apple_api: AppleApi, authority: Authority, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Signed by the chain, but not a notification the library can read."""
+    caplog.set_level(logging.WARNING)
+    signed = authority.sign({"notificationType": "TEST", "signedDate": millis(now()), "data": 5})
+    answer = client.post("/v1/stores/apple", {"signedPayload": signed}, format="json")
+    _assert_refused(caplog, answer, 400, "apple", "signature")
+    text = "\n".join(r.getMessage() for r in _lines(caplog))
+    for value in (signed, *signed.split(".")):
+        assert value not in text
 
 
 def test_a_notification_of_a_store_off_is_a_404_logged_as_such(
