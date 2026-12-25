@@ -8,12 +8,12 @@
 # and updated by Dependabot (tag and digest together).
 
 # uv, to install the locked dependencies. Same image as the web application's.
-FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # ---------------------------------------------------------------------------
 # Build stage: locked dependencies and bytecode.
 # ---------------------------------------------------------------------------
-FROM python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
+FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS build
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -46,7 +46,7 @@ RUN .venv/bin/python -m compileall -q src
 # ---------------------------------------------------------------------------
 # Final stage.
 # ---------------------------------------------------------------------------
-FROM python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 # Debian security fixes the base image does not carry yet, and version floors for those it
 # does, as in the web application's image (its docs/adr/0015, amendments of 2026-11-08 and
