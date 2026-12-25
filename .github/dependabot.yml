@@ -45,6 +45,12 @@ updates:
 
   # The base images of the Dockerfile (python, uv), pinned by digest: tag and digest are
   # updated together.
+  # The Python base image stays on the 3.13 line, the version of the project
+  # (.python-version, requires-python): Dependabot reports the jump to 3.14 or later as a
+  # minor update, and Django 5.2 LTS supports Python 3.14 at most. Such a jump is a
+  # migration (requires-python, uv lock, CI), not an automatic update. Patch releases and
+  # rebuilds of 3.13.x still come through. Remove this ignore when moving to a Django LTS
+  # that supports the next Python version.
   - package-ecosystem: docker
     directory: /
     schedule:
@@ -55,6 +61,9 @@ updates:
     groups:
       docker-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     commit-message:
       prefix: chore(deps)
     open-pull-requests-limit: 5

@@ -13,7 +13,7 @@ FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada
 # ---------------------------------------------------------------------------
 # Build stage: locked dependencies and bytecode.
 # ---------------------------------------------------------------------------
-FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build
+FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS build
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -46,7 +46,7 @@ RUN .venv/bin/python -m compileall -q src
 # ---------------------------------------------------------------------------
 # Final stage.
 # ---------------------------------------------------------------------------
-FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 # Debian security fixes the base image does not carry yet, and version floors for those it
 # does, as in the web application's image (its docs/adr/0015, amendments of 2026-11-08 and
