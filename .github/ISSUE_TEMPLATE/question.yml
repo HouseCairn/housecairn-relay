@@ -1,5 +1,5 @@
 name: Question
-description: Ask a question about the Housecairn relay.
+description: Ask a question about the HouseCairn relay.
 labels:
   - question
 body:

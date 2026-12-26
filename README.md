@@ -1,9 +1,10 @@
-# Housecairn relay
+# HouseCairn relay
 
-The relay of the [Housecairn mobile app](https://github.com/HouseCairn/housecairn-mobile): a
-mailbox for the encrypted data of a family's phones. The phones encrypt everything before it
+The relay of the [HouseCairn mobile app](https://github.com/HouseCairn/housecairn-mobile), which
+keeps your home's upkeep, remembered for you, on your phone: a
+mailbox for the encrypted data of a household's phones. The phones encrypt everything before it
 leaves them; the relay stores what they send and gives it back, and it holds no key that
-could open it. It verifies signatures, so that only the phones of a family can write to its
+could open it. It verifies signatures, so that only the phones of a household can write to its
 space, and never decrypts anything.
 
 ![status: in development](https://img.shields.io/badge/status-in%20development-lightgrey.svg)
@@ -128,7 +129,7 @@ see [Deploy with Coolify](docs/coolify.md).
 
 ## How this project is built
 
-Housecairn is developed with an AI coding agent, under human review. Each pull request is
+HouseCairn is developed with an AI coding agent, under human review. Each pull request is
 reviewed by a second AI model, then read and merged by the human maintainer, who is
 responsible for what enters the repository. Every pull request states which AI tool and model
 were used.
@@ -140,6 +141,6 @@ commit. Security problems are reported privately: see [SECURITY.md](SECURITY.md)
 
 ## License
 
-Housecairn relay is free software under the GNU Affero General Public License, version 3 only
+HouseCairn relay is free software under the GNU Affero General Public License, version 3 only
 (`AGPL-3.0-only`), as the rest of the project: see [LICENSE](LICENSE), and [NOTICE](NOTICE) for
 the copyright and the additional terms (author attribution, trademark) under section 7.

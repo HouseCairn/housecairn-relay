@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Housecairn relay has no release yet and no published image; the code is for testing
-only and receives no security fixes. When versions are published, only the
+HouseCairn relay has no release yet; the images published from `main` and the code are for
+testing only and receive no security fixes. When versions are published, only the
 latest one will receive security fixes, in a new version.
 
 | Version | Supported |
