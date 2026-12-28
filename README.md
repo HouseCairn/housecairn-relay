@@ -1,11 +1,19 @@
 # HouseCairn relay
 
-The relay of the [HouseCairn mobile app](https://github.com/HouseCairn/housecairn-mobile), which
-keeps your home's upkeep, remembered for you, on your phone: a
-mailbox for the encrypted data of a household's phones. The phones encrypt everything before it
-leaves them; the relay stores what they send and gives it back, and it holds no key that
-could open it. It verifies signatures, so that only the phones of a household can write to its
-space, and never decrypts anything.
+**Your home's upkeep, remembered for you.** [HouseCairn](https://github.com/HouseCairn/housecairn)
+remembers the recurring upkeep of each room and appliance, keeps your repairs and projects with
+their quotes and contractors, and shows what your home costs you in a year.
+
+This repository is the relay of the [HouseCairn phone app](https://github.com/HouseCairn/housecairn-mobile):
+a mailbox for the encrypted data of a household's phones, so that everyone in the household sees
+the same homes. The phones encrypt everything before it leaves them; the relay stores what they
+send and gives it back, and it holds no key that could open it. It verifies signatures, so that
+only the phones of a household can write to its space, and never decrypts anything. It is for
+the people who want to run the sync of the app on their own server, and for developers of the
+protocol.
+
+**[Self-hosting the relay](docs/self-hosting.md)** (for testing, see Status) &nbsp;·&nbsp;
+**[The protocol it implements](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/protocol.md)**
 
 ![status: in development](https://img.shields.io/badge/status-in%20development-lightgrey.svg)
 
@@ -13,8 +21,11 @@ space, and never decrypts anything.
 
 **In development, not usable yet.** No version is released. A container image is published
 from `main`, with the tags `edge` and `sha-<commit>`: see
-[Self-hosting the relay](docs/self-hosting.md). What the code does today, from the
-[protocol](https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/protocol.md):
+[Self-hosting the relay](docs/self-hosting.md).
+
+<details>
+<summary>What the code does today, from the
+<a href="https://github.com/HouseCairn/housecairn-mobile/blob/main/docs/protocol.md">protocol</a></summary>
 
 - `GET /v1/info`;
 - creating a space with its first record and key envelopes (`POST /v1/spaces`);
@@ -89,6 +100,8 @@ from `main`, with the tags `edge` and `sha-<commit>`: see
   Tested against signatures of a test authority and fake stores, not yet against the real
   stores.
 
+</details>
+
 ## How it is built
 
 A reusable Django app, `housecairn_relay`, in a small standalone project (`relay_project`):
@@ -126,6 +139,8 @@ see [Deploy with Coolify](docs/coolify.md).
   and the protocol this relay implements.
 - [HouseCairn/housecairn](https://github.com/HouseCairn/housecairn): the self-hosted web
   application.
+- Website: <https://housecairn.app>. Documentation of the web application, in English and
+  French: <https://docs.housecairn.app>.
 
 ## How this project is built
 
