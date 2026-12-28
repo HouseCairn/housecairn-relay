@@ -17,7 +17,7 @@ wheels = [
 
 [[package]]
 name = "app-store-server-library"
-version = "3.1.2"
+version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asn1" },
@@ -28,9 +28,9 @@ dependencies = [
     { name = "pyopenssl" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8c/c2/1b2b39f910b6359dd1954dd6e6ae050b1e9e8e57d17f57efb32afdd713eb/app_store_server_library-3.1.2.tar.gz", hash = "sha256:0b9005c93298674c934dfa9bc164cd44bfc3f43a8d0dc3834eaf6f66c3572d45", size = 90451, upload-time = "2026-06-01T18:36:37.376Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/12/79/ae147d201430d14850e408926200369340e31297e6e328e36a7afbd03a40/app_store_server_library-4.0.0.tar.gz", hash = "sha256:f601b8045613f5cfd4ccd887b5fa4772632fef04a2f2b132e60d66d3c0b09777", size = 150766, upload-time = "2026-12-18T20:17:59.904Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/62/f9/1908c439040359869a42ba2f4aa3bb80134cc929e03de1b4d33a6c2d4194/app_store_server_library-3.1.2-py3-none-any.whl", hash = "sha256:8007b3dca89fd08a1123fae2ffdbe7bc72b99a7eabfb0a32e21b45a344159e62", size = 131461, upload-time = "2026-06-01T18:36:35.946Z" },
+    { url = "https://files.pythonhosted.org/packages/38/70/bbfab4b3051f3fd868503b7f0e5e4e3bbfab33898e2cd17f2655908ce3ea/app_store_server_library-4.0.0-py3-none-any.whl", hash = "sha256:f552e73541641bd922193154f1fec074a0b8ed417bb7ea2de52d8423776ba331", size = 197309, upload-time = "2026-12-18T20:17:57.876Z" },
 ]
 
 [[package]]
@@ -44,14 +44,14 @@ wheels = [
 
 [[package]]
 name = "asn1"
-version = "3.2.0"
+version = "3.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "enum-compat" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cc/9b/17b20f2ccdeca7f6e61d201a5bc3bd7cafc3d97889e7b3dd0ef673177cf1/asn1-3.2.0.tar.gz", hash = "sha256:0860ad40bbffd6475d2d54b82f50d9196e31b7cee985812ed9559b40e7d809c7", size = 51343, upload-time = "2026-02-07T16:34:18.223Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/41/cd/771b167a69ca15d19a551c9b941fea40c41b3788f2fa0fe2d472a3f596de/asn1-3.3.0.tar.gz", hash = "sha256:0493484b714418c75ffa3810883c3ce2570d6210cea9ce98e3e616b1b99bc494", size = 51739, upload-time = "2026-05-15T14:20:20.232Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/26/50/fed4dc9ac21c77ddbb7893093d4208c7da8a35b83b13ebb880b1633c3349/asn1-3.2.0-py2.py3-none-any.whl", hash = "sha256:3c1788508d49f4f101c3c6b842b5a6d0fc9f68e2782e891d41af19bf321fedbb", size = 17781, upload-time = "2026-02-07T16:34:16.875Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/fa/f14b74ccfbc55167077545d66e31ce0cb53022914f491fcb3d578ad17757/asn1-3.3.0-py2.py3-none-any.whl", hash = "sha256:091c675274fa79535efdd3efd55deff1c3e5dc16e9026a0a683eb5e3bf37cc96", size = 17899, upload-time = "2026-05-15T14:20:18.317Z" },
 ]
 
 [[package]]
